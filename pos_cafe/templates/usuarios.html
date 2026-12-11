@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block titulo %}Usuarios{% endblock %}
+{% block contenido %}
+<section class="page">
+  <div class="card ancho2">
+    <h2>Empleados</h2>
+    <div class="scroll"><table>
+      <tr><th>Nombre</th><th>Usuario</th><th>Rol</th><th>Estado</th><th></th></tr>
+      {% for u in lista %}
+      <tr><td>{{ u.nombre }}</td><td>{{ u.usuario }}</td><td>{{ u.rol }}</td>
+        <td>{{ 'Activo' if u.activo else 'Inactivo' }}</td>
+        <td class="r">{% if u.id != current_user.id %}
+          <form method="post" action="{{ url_for('cambiar_estado', uid=u.id) }}">
+            <button class="mini">{{ 'Desactivar' if u.activo else 'Activar' }}</button></form>{% endif %}</td></tr>
+      {% endfor %}
+    </table></div>
+  </div>
+  <form method="post" class="card">
+    <h2>Nuevo empleado</h2>
+    <label for="n">Nombre</label><input class="in" id="n" name="nombre" required>
+    <label for="us">Usuario</label><input class="in" id="us" name="usuario" required autocomplete="off">
+    <label for="cl">Contraseña (mínimo 6 caracteres)</label><input class="in" id="cl" name="clave" type="password" minlength="6" required autocomplete="new-password">
+    <label for="rol">Rol</label>
+    <select class="in" id="rol" name="rol">{% for r in roles %}<option>{{ r }}</option>{% endfor %}</select>
+    <button class="btn">Crear empleado</button>
+  </form>
+</section>
+{% endblock %}

@@ -1,22 +1,50 @@
 // ===== Estado =====
 const METODOS = ["Efectivo", "Tarjeta", "Nequi", "Daviplata", "Transferencia", "Pago mixto"];
-let productos = [], categorias = [];
-let cat = "all", cart = {}, disc = 0, note = "", ticket = 1, method = "Efectivo", tipo = "Mesa";
+const SIMPLES = METODOS.filter(m => m != "Pago mixto");
+let productos = [], categorias = [], adicionales = {};
+let cat = "all", cart = [], disc = 0, note = "", ticket = 1, method = "Efectivo", tipo = "Mesa";
+let suspendidoId = null, referencia = ""; // si la orden actual vino de un pedido suspendido
 
 const $ = id => document.getElementById(id);
 const f = n => "$" + Math.round(n).toLocaleString("es-CO");
 const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const prod = id => productos.find(p => p.id == id);
 
-// ===== Carga del catálogo desde Flask =====
+// ===== Líneas del carrito: producto + variante + adicionales =====
+function precioLinea(l) {
+  const p = prod(l.id), v = p.variantes.find(x => x.id == l.variante);
+  return p.precio + (v ? v.extra : 0) + l.adicionales.reduce((t, a) => t + adicionales[a].precio, 0);
+}
+function detalleLinea(l) {
+  const v = prod(l.id).variantes.find(x => x.id == l.variante);
+  return [v && v.nombre, ...l.adicionales.map(a => "+ " + adicionales[a].nombre)].filter(Boolean).join(", ");
+}
+function agregar(id, variante = null, adds = [], cantidad = 1) {
+  adds = [...adds].sort((a, b) => a - b);
+  const igual = cart.find(l => l.id == id && l.variante == variante && l.adicionales.join() == adds.join());
+  if (igual) igual.cantidad += cantidad;
+  else cart.push({ id, variante, adicionales: adds, cantidad });
+  render();
+}
+
+// ===== Carga =====
+async function api(url, opts = {}) {
+  const r = await fetch(url, { headers: { "Content-Type": "application/json" }, ...opts });
+  if (r.status == 401 || r.redirected) { location.href = "/login"; throw new Error("sesión"); }
+  const d = await r.json();
+  if (r.status == 409) { toast(d.error); setTimeout(() => location.reload(), 1500); throw new Error(d.error); }
+  if (!r.ok) throw new Error(d.error || "Error del servidor");
+  return d;
+}
 async function cargar() {
   try {
-    const r = await fetch("/api/catalogo");
-    const d = await r.json();
+    const d = await api("/api/catalogo");
     productos = d.productos; categorias = d.categorias; ticket = d.siguiente_ticket;
+    d.adicionales.forEach(a => adicionales[a.id] = a);
+    $("ns").textContent = d.suspendidos;
     tabs(); grid(); render();
-  } catch {
-    $("grid").innerHTML = '<p class="empty">No se pudo cargar el catálogo. Revisa que el servidor esté encendido.</p>';
+  } catch (e) {
+    if (e.message != "sesión") $("grid").innerHTML = '<p class="empty">No se pudo cargar el catálogo. Revisa que el servidor esté encendido.</p>';
   }
 }
 
@@ -25,7 +53,6 @@ function tabs() {
   const all = [{ slug: "all", nombre: "Todos" }, ...categorias];
   $("tabs").innerHTML = all.map(c => `<button class="${c.slug == cat ? "on" : ""}" data-k="${c.slug}">${esc(c.nombre)}</button>`).join("");
 }
-
 function grid() {
   const s = $("q").value.toLowerCase();
   const lista = productos.filter(p => (cat == "all" || p.categoria == cat) &&
@@ -33,20 +60,19 @@ function grid() {
   $("grid").innerHTML = lista.map(p => `
     <button class="p" data-i="${p.id}" aria-label="Agregar ${esc(p.nombre)}">
       <div class="img">${p.emoji}</div><div class="n">${esc(p.nombre)}</div>
-      <div class="pr">${f(p.precio)}</div><span class="plus">+</span>
+      <div class="pr">${p.variantes.length ? "desde " : ""}${f(p.precio)}</div><span class="plus">+</span>
     </button>`).join("") || '<p class="empty">Ningún producto coincide con la búsqueda.</p>';
 }
 
-const bruto = () => Object.keys(cart).reduce((t, id) => t + prod(id).precio * cart[id], 0);
+const bruto = () => cart.reduce((t, l) => t + precioLinea(l) * l.cantidad, 0);
 const total = () => Math.round(bruto() * (1 - disc / 100));
 
 function render() {
-  const ids = Object.keys(cart);
-  $("items").innerHTML = ids.length ? ids.map(id => {
-    const p = prod(id);
-    return `<div class="it"><div class="nm">${esc(p.nombre)}<small>${f(p.precio)} c/u</small></div>
-      <div class="q"><button data-d="${id}" aria-label="Quitar uno">−</button><b>${cart[id]}</b>
-      <button data-a="${id}" aria-label="Agregar uno">+</button></div><b>${f(p.precio * cart[id])}</b></div>`;
+  $("items").innerHTML = cart.length ? cart.map((l, i) => {
+    const p = prod(l.id), det = detalleLinea(l);
+    return `<div class="it"><div class="nm">${esc(p.nombre)}${det ? `<small class="ex">${esc(det)}</small>` : ""}<small>${f(precioLinea(l))} c/u</small></div>
+      <div class="q"><button data-d="${i}" aria-label="Quitar uno">−</button><b>${l.cantidad}</b>
+      <button data-a="${i}" aria-label="Agregar uno">+</button></div><b>${f(precioLinea(l) * l.cantidad)}</b></div>`;
   }).join("") + (note ? `<p class="row" style="padding:10px 0">📝 ${esc(note)}</p>` : "")
     : '<p class="empty">Toca un producto para empezar la orden.</p>';
 
@@ -57,38 +83,64 @@ function render() {
   $("dsc").textContent = `−${disc}% (${f(bruto() - t)})`;
   $("tot").textContent = f(t);
   $("pt").textContent = "Pagar " + f(t);
-  $("bp").disabled = !ids.length;
+  $("bp").disabled = !cart.length;
   $("tk").textContent = "Ticket #" + String(ticket).padStart(4, "0");
+  [...$("types").children].forEach(b => b.classList.toggle("on", b.textContent == tipo));
 }
 
 function toast(t) {
   const e = $("toast"); e.textContent = t; e.style.display = "block";
-  clearTimeout(e._t); e._t = setTimeout(() => e.style.display = "none", 2500);
+  clearTimeout(e._t); e._t = setTimeout(() => e.style.display = "none", 2800);
 }
 function modal(h) { $("mb").innerHTML = h; $("m").classList.add("open"); }
 function cerrar() { $("m").classList.remove("open"); }
-function limpiar() { cart = {}; disc = 0; note = ""; render(); }
+function limpiar() { cart = []; disc = 0; note = ""; tipo = "Mesa"; suspendidoId = null; referencia = ""; render(); }
+
+// ===== Elegir tamaño y adicionales =====
+function opciones(p) {
+  let variante = p.variantes.length ? p.variantes[0].id : null, adds = new Set(), cantidad = 1;
+  modal(`<h3>${p.emoji} ${esc(p.nombre)}</h3>
+    ${p.variantes.length ? `<h4>Tamaño</h4><div class="chips" id="cv">${p.variantes.map(v =>
+      `<button data-v="${v.id}">${esc(v.nombre)}<small>${v.extra ? "+ " + f(v.extra) : "Incluido"}</small></button>`).join("")}</div>` : ""}
+    ${p.adicionales.length ? `<h4>Adicionales</h4><div class="chips" id="ca">${p.adicionales.map(a =>
+      `<button data-a="${a}">${esc(adicionales[a].nombre)}<small>+ ${f(adicionales[a].precio)}</small></button>`).join("")}</div>` : ""}
+    <div class="qbox"><button id="qm" aria-label="Menos">−</button><b id="qv">1</b><button id="qp" aria-label="Más">+</button></div>
+    <div class="fl"><button class="no" id="x">Cancelar</button><button class="ok" id="y">Agregar</button></div>`);
+  const pintar = () => {
+    document.querySelectorAll("#cv button").forEach(b => b.classList.toggle("on", b.dataset.v == variante));
+    document.querySelectorAll("#ca button").forEach(b => b.classList.toggle("on", adds.has(+b.dataset.a)));
+    $("qv").textContent = cantidad;
+    $("y").textContent = "Agregar " + f(precioLinea({ id: p.id, variante, adicionales: [...adds] }) * cantidad);
+  };
+  if ($("cv")) $("cv").onclick = e => { const b = e.target.closest("button"); if (b) { variante = +b.dataset.v; pintar(); } };
+  if ($("ca")) $("ca").onclick = e => { const b = e.target.closest("button"); if (b) { const a = +b.dataset.a; adds.has(a) ? adds.delete(a) : adds.add(a); pintar(); } };
+  $("qm").onclick = () => { cantidad = Math.max(1, cantidad - 1); pintar(); };
+  $("qp").onclick = () => { cantidad++; pintar(); };
+  $("x").onclick = cerrar;
+  $("y").onclick = () => { agregar(p.id, variante, [...adds], cantidad); cerrar(); };
+  pintar();
+}
 
 // ===== Eventos =====
 $("tabs").onclick = e => { const k = e.target.dataset.k; if (k) { cat = k; tabs(); grid(); } };
 $("q").oninput = grid;
-$("grid").onclick = e => { const b = e.target.closest(".p"); if (b) { cart[b.dataset.i] = (cart[b.dataset.i] || 0) + 1; render(); } };
+$("grid").onclick = e => {
+  const b = e.target.closest(".p"); if (!b) return;
+  const p = prod(b.dataset.i);
+  p.variantes.length || p.adicionales.length ? opciones(p) : agregar(p.id);
+};
 $("items").onclick = e => {
   const a = e.target.dataset.a, d = e.target.dataset.d;
-  if (a) cart[a]++;
-  if (d && --cart[d] <= 0) delete cart[d];
+  if (a) cart[a].cantidad++;
+  if (d && --cart[d].cantidad <= 0) cart.splice(d, 1);
   render();
 };
-$("types").onclick = e => {
-  if (e.target.tagName != "BUTTON") return;
-  tipo = e.target.textContent;
-  [...$("types").children].forEach(b => b.classList.toggle("on", b == e.target));
-};
+$("types").onclick = e => { if (e.target.tagName == "BUTTON") { tipo = e.target.textContent; render(); } };
 $("m").onclick = e => { if (e.target.id == "m") cerrar(); };
 
 $("bc").onclick = () => {
-  if (!Object.keys(cart).length) return;
-  modal(`<h3>¿Cancelar la orden?</h3><p>Se quitarán todos los productos del ticket.</p>
+  if (!cart.length) return;
+  modal(`<h3>¿Cancelar la orden?</h3><p>Se quitarán todos los productos del ticket.${suspendidoId ? " El pedido suspendido seguirá guardado." : ""}</p>
     <div class="fl"><button class="no" id="x">Volver</button><button class="ok" style="background:var(--red)" id="y">Cancelar orden</button></div>`);
   $("x").onclick = cerrar;
   $("y").onclick = () => { limpiar(); cerrar(); toast("Orden cancelada"); };
@@ -97,7 +149,7 @@ $("bc").onclick = () => {
 $("bd").onclick = () => {
   modal(`<h3>Descuento y nota</h3><p>El descuento se aplica al total de la orden.</p>
     <input id="di" type="number" min="0" max="100" placeholder="Descuento %" value="${disc || ""}">
-    <input id="ni" placeholder="Nota: sin azúcar, leche deslactosada…" value="${esc(note)}">
+    <input id="ni" placeholder="Nota: sin azúcar, para la mesa 4…" value="${esc(note)}">
     <div class="fl"><button class="no" id="x">Cerrar</button><button class="ok" id="y">Aplicar</button></div>`);
   $("x").onclick = cerrar;
   $("y").onclick = () => { disc = Math.min(100, Math.max(0, +$("di").value || 0)); note = $("ni").value.trim(); cerrar(); render(); };
@@ -107,53 +159,112 @@ $("bs").onclick = () => {
   const t = total(); if (!t) return;
   modal(`<h3>Dividir cuenta</h3><p>Total ${f(t)}</p><input id="pp" type="number" min="2" value="2">
     <p id="rs" style="font-weight:800;color:var(--ink)">${f(t / 2)} por persona</p>
+    <p>Para cobrarle a cada uno con un método distinto, usa Pago mixto.</p>
     <div class="fl"><button class="ok" id="y">Listo</button></div>`);
   $("pp").oninput = () => $("rs").textContent = f(t / Math.max(1, +$("pp").value || 1)) + " por persona";
   $("y").onclick = cerrar;
 };
 
+// ===== Pedidos suspendidos =====
+$("bsu").onclick = () => {
+  if (!cart.length) return toast("Agrega productos antes de suspender la orden.");
+  modal(`<h3>Suspender orden</h3><p>Queda guardada para cobrarla después.</p>
+    <input id="ref" placeholder="Referencia: Mesa 4, Laura, domicilio calle 72…" maxlength="60" value="${esc(referencia)}">
+    <div class="fl"><button class="no" id="x">Volver</button><button class="ok" id="y">Suspender</button></div>`);
+  $("ref").focus();
+  $("x").onclick = cerrar;
+  $("y").onclick = async () => {
+    try {
+      const d = await api("/api/suspendidos", { method: "POST", body: JSON.stringify({
+        id: suspendidoId, referencia: $("ref").value,
+        datos: { items: cart, descuento_pct: disc, nota: note, tipo } }) });
+      $("ns").textContent = d.total; cerrar(); limpiar(); toast("Orden suspendida");
+    } catch (e) { if (e.message != "sesión") toast(e.message); }
+  };
+};
+
+$("br").onclick = async () => {
+  let lista;
+  try { lista = await api("/api/suspendidos"); } catch (e) { return; }
+  $("ns").textContent = lista.length;
+  const totalDe = d => Math.round(d.items.reduce((t, l) => prod(l.id) ? t + precioLinea(l) * l.cantidad : t, 0) * (1 - (d.descuento_pct || 0) / 100));
+  modal(`<h3>Pedidos suspendidos</h3>
+    ${lista.length ? lista.map(s => `<div class="sp-it"><div><b>${esc(s.referencia)}</b>
+      <small>${s.hora} · ${esc(s.usuario)} · ${s.datos.items.reduce((t, l) => t + l.cantidad, 0)} productos · ${f(totalDe(s.datos))}</small></div>
+      <div class="bt"><button class="mini" data-del="${s.id}">Eliminar</button><button class="mini ok" data-rec="${s.id}">Recuperar</button></div></div>`).join("")
+    : '<p>No hay pedidos suspendidos.</p>'}
+    <div class="fl"><button class="no" id="x">Cerrar</button></div>`);
+  $("x").onclick = cerrar;
+  $("mb").onclick = async e => {
+    const rec = e.target.dataset.rec, del = e.target.dataset.del;
+    if (rec) {
+      if (cart.length) return toast("Cobra o suspende la orden actual antes de recuperar otra.");
+      const s = lista.find(x => x.id == rec), d = s.datos;
+      cart = d.items.filter(l => prod(l.id)); disc = d.descuento_pct || 0; note = d.nota || ""; tipo = d.tipo || "Mesa";
+      suspendidoId = s.id; referencia = s.referencia == "Sin nombre" ? "" : s.referencia; cerrar(); render(); toast("Pedido de " + s.referencia + " recuperado");
+    }
+    if (del) {
+      try { const d = await api("/api/suspendidos/" + del, { method: "DELETE" });
+        $("ns").textContent = d.total; e.target.closest(".sp-it").remove(); toast("Pedido eliminado");
+        if (del == suspendidoId) suspendidoId = null;
+      } catch (err) {}
+    }
+  };
+};
+
+// ===== Cobro =====
 $("bp").onclick = () => {
   const t = total();
   modal(`<h3>Cobrar ${f(t)}</h3><p>Elige el método de pago.</p>
+    <input id="rf" placeholder="Referencia: mesa, nombre o dirección (opcional)" maxlength="60" value="${esc(referencia)}">
     <div class="methods" id="ms">${METODOS.map(x => `<button class="${x == method ? "on" : ""}">${x}</button>`).join("")}</div>
     <div id="cash"><input id="rc" type="number" placeholder="Efectivo recibido"><p id="cb">Cambio: $0</p></div>
+    <div id="mixto">${SIMPLES.map(m => `<div class="mix"><span>${m}</span><input type="number" min="0" step="100" data-m="${m}" placeholder="$0"></div>`).join("")}
+      <p class="estado" id="me"></p></div>
     <div class="fl"><button class="no" id="x">Volver</button><button class="ok" id="cf">Confirmar pago</button></div>`);
-  $("cash").hidden = method != "Efectivo";
+  const asignado = () => [...document.querySelectorAll("#mixto input")].reduce((s, i) => s + (+i.value || 0), 0);
+  const usados = () => [...document.querySelectorAll("#mixto input")].filter(i => +i.value > 0).length;
+  const actualizar = () => {
+    $("cash").hidden = method != "Efectivo";
+    $("mixto").hidden = method != "Pago mixto";
+    if (method == "Pago mixto") {
+      const a = asignado(), falta = t - a;
+      $("me").className = "estado " + (falta == 0 && usados() >= 2 ? "ok" : "mal");
+      $("me").textContent = falta > 0 ? "Faltan " + f(falta) : falta < 0 ? "Sobran " + f(-falta) :
+        usados() < 2 ? "Usa al menos dos métodos" : "Cuadra con el total";
+      $("cf").disabled = falta != 0 || usados() < 2;
+    } else $("cf").disabled = false;
+  };
   $("x").onclick = cerrar;
   $("ms").onclick = e => {
     if (e.target.tagName != "BUTTON") return;
     method = e.target.textContent;
     [...$("ms").children].forEach(b => b.classList.toggle("on", b == e.target));
-    $("cash").hidden = method != "Efectivo";
+    actualizar();
   };
+  $("mixto").oninput = actualizar;
   $("rc").oninput = () => { const r = +$("rc").value || 0; $("cb").textContent = r < t ? "Faltan " + f(t - r) : "Cambio: " + f(r - t); };
-  $("cf").onclick = cobrar;
+  $("cf").onclick = () => cobrar([...document.querySelectorAll("#mixto input")]
+    .filter(i => +i.value > 0).map(i => ({ metodo: i.dataset.m, monto: +i.value })));
+  actualizar();
 };
 
-async function cobrar() {
-  const recibido = method == "Efectivo" ? (+$("rc").value || total()) : null;
+async function cobrar(pagos) {
   $("cf").disabled = true;
   try {
-    const r = await fetch("/api/ventas", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        items: Object.keys(cart).map(id => ({ id: +id, cantidad: cart[id] })),
-        metodo_pago: method, tipo, descuento_pct: disc, nota: note, recibido,
-        empleado: document.body.dataset.empleado
-      })
-    });
-    const d = await r.json();
-    if (!r.ok) { toast(d.error || "No se pudo registrar el pago"); $("cf").disabled = false; return; }
+    const d = await api("/api/ventas", { method: "POST", body: JSON.stringify({
+      items: cart, metodo_pago: method, tipo, referencia: $("rf").value, descuento_pct: disc, nota: note,
+      recibido: method == "Efectivo" ? (+$("rc").value || null) : null,
+      pagos: method == "Pago mixto" ? pagos : [], suspendido_id: suspendidoId }) });
     cerrar();
+    if (suspendidoId) $("ns").textContent = Math.max(0, +$("ns").textContent - 1);
     toast(`Pago registrado · ${method} · Ticket #${String(d.ticket).padStart(4, "0")}` + (d.cambio ? ` · Cambio ${f(d.cambio)}` : ""));
     ticket = d.ticket + 1;
     limpiar();
-  } catch {
-    toast("Sin conexión con el servidor. El pago no se registró.");
-    $("cf").disabled = false;
+  } catch (e) {
+    if (e.message != "sesión") toast(e.message == "Failed to fetch" ? "Sin conexión con el servidor. El pago no se registró." : e.message);
+    if ($("cf")) $("cf").disabled = false;
   }
 }
 
-setInterval(() => $("clock").textContent = new Date().toLocaleString("es-CO",
-  { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }), 1000);
 cargar();

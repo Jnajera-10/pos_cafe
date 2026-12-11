@@ -5,30 +5,35 @@
 python -m venv venv
 venv\Scripts\activate        # Windows  (Linux/Mac: source venv/bin/activate)
 pip install -r requirements.txt
-```
-
-## Base de datos
-Por defecto usa SQLite (`pos_cafe.db`) para probar rápido.
-Para PostgreSQL:
-```bash
-createdb pos_cafe
-set DATABASE_URL=postgresql://usuario:clave@localhost:5432/pos_cafe   # Linux/Mac: export
-```
-Las tablas y los productos de ejemplo se crean solos al arrancar.
-
-## Ejecutar
-```bash
 python app.py
 ```
 Abre http://127.0.0.1:5000
 
-## Estructura
-- `app.py` – modelos (Categoria, Producto, Venta, VentaDetalle) y API
-- `templates/pos.html` – pantalla del punto de venta
-- `static/css/pos.css` – estilos (modo claro/oscuro)
-- `static/js/pos.js` – lógica del carrito y cobro
+## Usuarios de prueba (cámbialos)
+| Usuario | Contraseña | Rol |
+|---|---|---|
+| admin | admin123 | Administrador |
+| carlos | cajero123 | Cajero |
 
-## API
-- `GET  /api/catalogo` – categorías, productos y siguiente ticket
-- `POST /api/ventas` – registra una venta (el servidor recalcula precios, descuento e IVA)
-- `GET  /api/ventas/hoy` – cantidad y total vendido hoy
+## Variables de entorno
+- `DATABASE_URL`: conexión a PostgreSQL (sin ella usa SQLite)
+- `SECRET_KEY`: clave larga y aleatoria para las sesiones (obligatoria en producción)
+
+## Módulos
+- **Punto de venta** (`/`): catálogo, tamaños, adicionales, descuentos, pedidos suspendidos y cobro (incluye pago mixto). Solo vende con la caja abierta.
+- **Caja** (`/caja`): apertura con fondo, ingresos, egresos, retiros, cierre con arqueo e historial.
+- **Pedidos** (`/pedidos`) y **Cocina** (`/cocina`): estados de preparación y anulaciones.
+- **Productos** (`/productos`, solo administrador): precios, tamaños, recetas, categorías y adicionales.
+- **Inventario** (`/inventario`): insumos, entradas, mermas, ajustes y descuento automático por receta en cada venta.
+- **Usuarios** (`/usuarios`, solo administrador): crear, activar y desactivar empleados.
+
+## Despliegue
+Start command: `gunicorn app:app`
+
+## Base de datos y migraciones
+La aplicación aplica sola las migraciones pendientes al arrancar (carpeta `migrations/`).
+Cuando cambies un modelo en `app.py`, genera la migración y súbela con el código:
+```bash
+flask --app app db migrate -m "descripción del cambio"
+```
+Revisa el archivo nuevo en `migrations/versions/` antes de hacer commit.

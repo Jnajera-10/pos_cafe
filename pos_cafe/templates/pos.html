@@ -1,26 +1,15 @@
-<!DOCTYPE html>
-<html lang="es">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Café Central · POS</title>
-  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/pos.css') }}">
-</head>
-<body data-empleado="{{ empleado }}">
-<header>
-  <div class="logo">☕</div><b>Café Central</b><span class="t">{{ terminal }}</span>
-  <span class="sp"></span>
-  <span class="t">Empleado: {{ empleado }}</span><span class="pill">Caja abierta</span><span class="t" id="clock"></span>
-</header>
-
-<div class="app">
-  <nav aria-label="Módulos">
-    <button title="Dashboard">📊</button><button class="on" title="Punto de venta">🧾</button>
-    <button title="Pedidos">📋</button><button title="Cocina">👨‍🍳</button><button title="Inventario">📦</button>
-    <button title="Clientes">👥</button><button title="Caja">💵</button><button title="Configuración">⚙️</button>
-  </nav>
-
+{% extends "base.html" %}
+{% block titulo %}Punto de venta{% endblock %}
+{% block contenido %}
+{% if not caja_actual %}
+  <section class="page">
+    <div class="card centro">
+      <h2>La caja está cerrada</h2>
+      <p class="mut">Abre la caja con el fondo inicial para empezar a vender.</p>
+      <a class="btn" href="{{ url_for('caja') }}">Abrir caja</a>
+    </div>
+  </section>
+{% else %}
   <section class="menu">
     <div class="bar"><input id="q" placeholder="Buscar producto por nombre o código…" aria-label="Buscar producto"></div>
     <div class="tabs" id="tabs"></div>
@@ -28,7 +17,7 @@
   </section>
 
   <aside>
-    <div class="oh"><h2>Orden actual</h2><span id="tk"></span></div>
+    <div class="oh"><h2>Orden actual</h2><div class="oh-d"><button class="mini" id="br">Suspendidos (<span id="ns">0</span>)</button><span id="tk"></span></div></div>
     <div class="types" id="types"><button class="on">Mesa</button><button>Para llevar</button><button>Domicilio</button></div>
     <div class="items" id="items"></div>
     <div class="tot">
@@ -40,14 +29,14 @@
     <div class="acts">
       <button class="d" id="bd">Descuento / nota</button>
       <button class="s" id="bs">Dividir cuenta</button>
+      <button class="su" id="bsu">Suspender</button>
       <button class="c" id="bc">Cancelar</button>
       <button class="pay" id="bp"><span id="pt">Pagar $0</span><small>Efectivo · Tarjeta · Nequi · Daviplata</small></button>
     </div>
   </aside>
-</div>
 
-<div class="modal" id="m"><div class="box" id="mb"></div></div>
-<div class="toast" id="toast"></div>
-<script src="{{ url_for('static', filename='js/pos.js') }}"></script>
-</body>
-</html>
+  <div class="modal" id="m"><div class="box" id="mb"></div></div>
+  <div class="toast" id="toast"></div>
+{% endif %}
+{% endblock %}
+{% block scripts %}{% if caja_actual %}<script src="{{ url_for('static', filename='js/pos.js') }}"></script>{% endif %}{% endblock %}

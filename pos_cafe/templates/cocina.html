@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block titulo %}Cocina{% endblock %}
+{% block contenido %}
+<section class="kds" id="kds" data-atraso="{{ min_atraso }}">
+  <div class="kcol"><div class="khead"><span>Pendiente</span><span class="kn" id="n-Pendiente">0</span></div><div class="klist" id="c-Pendiente"></div></div>
+  <div class="kcol"><div class="khead"><span>En preparación</span><span class="kn" id="n-En preparación">0</span></div><div class="klist" id="c-En preparación"></div></div>
+  <div class="kcol"><div class="khead"><span>Listo</span><span class="kn" id="n-Listo">0</span></div><div class="klist" id="c-Listo"></div></div>
+</section>
+<div class="toast" id="toast"></div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/cocina.js') }}"></script>{% endblock %}

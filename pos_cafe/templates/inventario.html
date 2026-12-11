@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block titulo %}Inventario{% endblock %}
+{% block contenido %}
+<section class="page">
+  <div class="card ancho2">
+    <div class="cab"><h2>Insumos</h2>{% if bajos %}<span class="estado-chip e-canc">{{ bajos }} con stock bajo</span>{% else %}<span class="estado-chip e-listo">Todo con stock suficiente</span>{% endif %}</div>
+    <div class="scroll"><table>
+      <tr><th>Insumo</th><th class="r">Stock</th><th class="r">Mínimo</th><th class="r">Costo unitario</th><th class="r">Valor en stock</th><th>Estado</th>{% if current_user.es_admin %}<th></th>{% endif %}</tr>
+      {% for i in insumos %}
+      <tr>
+        <td><b>{{ i.nombre }}</b></td>
+        <td class="r {{ 'neg' if i.bajo }}">{{ '%g'|format(i.stock|round(1)) }} {{ i.unidad }}</td>
+        <td class="r mut">{{ '%g'|format(i.stock_minimo) }} {{ i.unidad }}</td>
+        <td class="r">{{ '$%g'|format(i.costo_unitario|round(2)) }} / {{ i.unidad }}</td>
+        <td class="r">{{ (i.stock * i.costo_unitario if i.stock > 0 else 0)|cop }}</td>
+        <td>{% if i.stock < 0 %}<span class="estado-chip e-canc">Negativo</span>{% elif i.bajo %}<span class="estado-chip e-prep">Bajo</span>{% else %}<span class="estado-chip e-listo">OK</span>{% endif %}</td>
+        {% if current_user.es_admin %}<td class="r"><button type="button" class="mini" data-edit='{{ {"id": i.id, "nombre": i.nombre, "unidad": i.unidad, "min": i.stock_minimo, "costo": i.costo_unitario}|tojson }}'>Editar</button></td>{% endif %}
+      </tr>
+      {% else %}<tr><td colspan="7" class="mut">Aún no hay insumos. Crea el primero en el formulario de abajo.</td></tr>{% endfor %}
+    </table></div>
+  </div>
+
+  <form method="post" action="{{ url_for('movimiento_inventario') }}" class="card">
+    <h2>Registrar movimiento</h2>
+    <p class="mut">Entrada: compras. Merma: lo que se dañó o se botó. Ajuste: escribe lo que contaste y el sistema corrige la diferencia.</p>
+    <label for="mi">Insumo</label>
+    <select class="in" id="mi" name="insumo" required>{% for i in insumos %}<option value="{{ i.id }}">{{ i.nombre }} ({{ i.unidad }})</option>{% endfor %}</select>
+    <label for="mt">Tipo</label>
+    <select class="in" id="mt" name="tipo">{% for t in tipos %}<option>{{ t }}</option>{% endfor %}</select>
+    <label for="mc" id="mcl">Cantidad</label><input class="in" id="mc" name="cantidad" type="number" min="0" step="any" required>
+    <div id="costo"><label for="mco">Costo total de la compra (opcional)</label><input class="in" id="mco" name="costo_total" type="number" min="0" step="100" placeholder="Actualiza el costo unitario"></div>
+    <label for="mn">Nota</label><input class="in" id="mn" name="nota" placeholder="Ej: factura 123, leche cortada…">
+    <button class="btn">Registrar</button>
+  </form>
+
+  {% if current_user.es_admin %}
+  <form method="post" action="{{ url_for('guardar_insumo') }}" class="card" id="fi">
+    <h2 id="fit">Nuevo insumo</h2>
+    <input type="hidden" name="id" id="ii">
+    <label for="in">Nombre</label><input class="in" id="in" name="nombre" required placeholder="Ej: Leche entera">
+    <div class="dos">
+      <div><label for="iu">Unidad</label><select class="in" id="iu" name="unidad">{% for u in unidades %}<option>{{ u }}</option>{% endfor %}</select></div>
+      <div><label for="im">Stock mínimo</label><input class="in" id="im" name="stock_minimo" type="number" min="0" step="any" required></div>
+    </div>
+    <div class="dos">
+      <div><label for="ic">Costo por unidad</label><input class="in" id="ic" name="costo_unitario" type="number" min="0" step="any" required placeholder="Ej: 4.5 por ml"></div>
+      <div id="isi"><label for="is">Stock inicial</label><input class="in" id="is" name="stock_inicial" type="number" min="0" step="any"></div>
+    </div>
+    <button class="btn" id="fib">Crear insumo</button>
+  </form>
+  {% endif %}
+
+  <div class="card ancho2">
+    <h2>Últimos movimientos</h2>
+    <div class="scroll"><table>
+      <tr><th>Fecha</th><th>Insumo</th><th>Tipo</th><th class="r">Cantidad</th><th class="r">Queda</th><th>Nota</th><th>Usuario</th></tr>
+      {% for m in movs %}
+      <tr><td>{{ m.fecha.strftime('%d/%m %I:%M %p') }}</td><td>{{ m.insumo.nombre }}</td><td>{{ m.tipo }}</td>
+        <td class="r {{ 'neg' if m.cantidad < 0 else 'pos' }}">{{ '+' if m.cantidad > 0 }}{{ '%g'|format(m.cantidad|round(1)) }} {{ m.insumo.unidad }}</td>
+        <td class="r">{{ '%g'|format(m.stock_resultante|round(1)) }}</td><td class="mut">{{ m.nota or '' }}</td><td>{{ m.usuario.nombre if m.usuario else '' }}</td></tr>
+      {% else %}<tr><td colspan="7" class="mut">Sin movimientos todavía.</td></tr>{% endfor %}
+    </table></div>
+  </div>
+</section>
+{% endblock %}
+{% block scripts %}
+<script>
+  const tipo = document.getElementById("mt");
+  const pintar = () => {
+    document.getElementById("costo").hidden = tipo.value != "Entrada";
+    document.getElementById("mcl").textContent = tipo.value == "Ajuste" ? "Cantidad contada (lo que hay realmente)" : "Cantidad";
+  };
+  tipo.onchange = pintar; pintar();
+  document.querySelectorAll("[data-edit]").forEach(b => b.onclick = () => {
+    const d = JSON.parse(b.dataset.edit);
+    ii.value = d.id; document.getElementById("in").value = d.nombre; iu.value = d.unidad; im.value = d.min; ic.value = d.costo;
+    isi.hidden = true; fit.textContent = "Editar " + d.nombre; fib.textContent = "Guardar cambios";
+    document.getElementById("fi").scrollIntoView({ behavior: "smooth" });
+  });
+</script>
+{% endblock %}

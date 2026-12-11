@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block titulo %}{{ p.nombre or 'Nuevo producto' }}{% endblock %}
+{% block contenido %}
+<form method="post" class="page">
+  <div class="card">
+    <h2>{{ 'Editar producto' if p.id else 'Nuevo producto' }}</h2>
+    <label for="n">Nombre</label><input class="in" id="n" name="nombre" value="{{ p.nombre or '' }}" required>
+    <div class="dos">
+      <div><label for="pr">Precio (IVA incluido)</label><input class="in" id="pr" name="precio" type="number" min="100" step="100" value="{{ p.precio or '' }}" required></div>
+      <div><label for="ca">Categoría</label><select class="in" id="ca" name="categoria">{% for c in categorias %}<option value="{{ c.id }}" {{ 'selected' if p.categoria_id == c.id }}>{{ c.nombre }}</option>{% endfor %}</select></div>
+    </div>
+    <div class="dos">
+      <div><label for="em">Ícono</label><input class="in" id="em" name="emoji" value="{{ p.emoji or '☕' }}" maxlength="4"></div>
+      <div><label for="co">Código</label><input class="in" id="co" name="codigo" value="{{ p.codigo or '' }}"></div>
+    </div>
+    <label class="chk"><input type="checkbox" name="activo" {{ 'checked' if p.activo }}> Visible en el punto de venta</label>
+  </div>
+
+  <div class="card">
+    <h2>Tamaños</h2>
+    <p class="mut">Déjalo vacío si el producto tiene un solo tamaño. El factor multiplica la receta: un Grande con 1,5 gasta 50 % más.</p>
+    <div id="vars">
+      <div class="fila3 cabf"><span>Nombre</span><span>Suma al precio</span><span>Factor receta</span></div>
+      {% for v in p.variantes %}<div class="fila3"><input class="in" name="var_nombre" value="{{ v.nombre }}"><input class="in" name="var_extra" type="number" min="0" step="100" value="{{ v.extra }}"><input class="in" name="var_factor" type="number" min="0.1" step="0.1" value="{{ v.factor or 1 }}"></div>{% endfor %}
+    </div>
+    <button type="button" class="mini" id="addv">+ Agregar tamaño</button>
+  </div>
+
+  <div class="card">
+    <h2>Receta</h2>
+    <p class="mut">Lo que gasta una unidad. Se descuenta del inventario en cada venta.</p>
+    <div id="rec">
+      {% for r in p.receta %}<div class="fila2"><select class="in" name="rec_insumo">{% for i in insumos %}<option value="{{ i.id }}" {{ 'selected' if i.id == r.insumo_id }}>{{ i.nombre }} ({{ i.unidad }})</option>{% endfor %}</select><input class="in" name="rec_cantidad" type="number" min="0" step="any" value="{{ r.cantidad|round(2) }}"></div>{% endfor %}
+    </div>
+    <button type="button" class="mini" id="addr">+ Agregar insumo</button>
+    {% if p.receta %}<p class="mut mt">Costo actual: <b>{{ p.costo|cop }}</b></p>{% endif %}
+  </div>
+
+  <div class="card ancho2 acciones">
+    <a class="btn gris" href="{{ url_for('productos') }}">Volver</a>
+    <button class="btn">Guardar producto</button>
+  </div>
+</form>
+<template id="tv"><div class="fila3"><input class="in" name="var_nombre" placeholder="Ej: Grande"><input class="in" name="var_extra" type="number" min="0" step="100" value="0"><input class="in" name="var_factor" type="number" min="0.1" step="0.1" value="1"></div></template>
+<template id="tr"><div class="fila2"><select class="in" name="rec_insumo"><option value="">Elige un insumo</option>{% for i in insumos %}<option value="{{ i.id }}">{{ i.nombre }} ({{ i.unidad }})</option>{% endfor %}</select><input class="in" name="rec_cantidad" type="number" min="0" step="any" placeholder="Cantidad"></div></template>
+{% endblock %}
+{% block scripts %}
+<script>
+  const add = (tpl, box) => document.getElementById(box).append(document.getElementById(tpl).content.cloneNode(true));
+  addv.onclick = () => add("tv", "vars");
+  addr.onclick = () => add("tr", "rec");
+</script>
+{% endblock %}

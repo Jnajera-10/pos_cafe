@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block titulo %}Productos{% endblock %}
+{% block contenido %}
+<section class="page">
+  <div class="card ancho2">
+    <div class="cab"><h2>Productos</h2><a class="btn" href="{{ url_for('producto_form') }}">Nuevo producto</a></div>
+    <p class="mut">El costo sale de la receta. El margen es lo que queda del precio sin IVA después del costo.</p>
+    <div class="scroll"><table>
+      <tr><th></th><th>Producto</th><th>Categoría</th><th>Tamaños</th><th class="r">Precio</th><th class="r">Costo</th><th class="r">Margen</th><th>Estado</th><th></th></tr>
+      {% for p in lista %}
+      {% set base = (p.precio / 1.19) %}
+      <tr>
+        <td class="emo">{{ p.emoji }}</td><td><b>{{ p.nombre }}</b>{% if p.codigo %}<small class="mut"> · {{ p.codigo }}</small>{% endif %}</td>
+        <td>{{ p.categoria.nombre }}</td>
+        <td class="mut">{{ p.variantes|map(attribute='nombre')|join(', ') or '—' }}</td>
+        <td class="r">{{ p.precio|cop }}</td>
+        <td class="r">{% if p.receta %}{{ p.costo|cop }}{% else %}<span class="mut">Sin receta</span>{% endif %}</td>
+        <td class="r">{% if p.receta %}{% set m = ((base - p.costo) / base * 100)|round|int %}<span class="{{ 'neg' if m < 30 else 'pos' }}">{{ m }}%</span>{% else %}—{% endif %}</td>
+        <td>{{ 'Activo' if p.activo else 'Oculto' }}</td>
+        <td class="r"><a class="mini" href="{{ url_for('producto_form', pid=p.id) }}">Editar</a></td>
+      </tr>
+      {% endfor %}
+    </table></div>
+  </div>
+
+  <form method="post" action="{{ url_for('crear_categoria') }}" class="card">
+    <h2>Categorías</h2>
+    <p class="mut">{{ categorias|map(attribute='nombre')|join(' · ') }}</p>
+    <label for="cn">Nueva categoría</label><input class="in" id="cn" name="nombre" required placeholder="Ej: Bebidas con licor">
+    <button class="btn">Crear categoría</button>
+  </form>
+
+  <form method="post" action="{{ url_for('guardar_adicional') }}" class="card">
+    <h2>Adicionales</h2>
+    <p class="mut">Extras que el cajero puede sumar a un producto.</p>
+    <label for="ad">Editar uno existente o crear uno nuevo</label>
+    <select class="in" id="ad" name="id">
+      <option value="">Nuevo adicional</option>
+      {% for a in adicionales %}<option value="{{ a.id }}" data-n="{{ a.nombre }}" data-p="{{ a.precio }}" data-i="{{ a.insumo_id or '' }}" data-c="{{ a.insumo_cantidad or '' }}" data-cats="{% for c in categorias if a in c.adicionales %}{{ c.id }},{% endfor %}">{{ a.nombre }} ({{ a.precio|cop }})</option>{% endfor %}
+    </select>
+    <label for="an">Nombre</label><input class="in" id="an" name="nombre" required>
+    <label for="ap">Precio</label><input class="in" id="ap" name="precio" type="number" min="0" step="100" required>
+    <label for="ai">Gasta del inventario</label>
+    <div class="dos"><select class="in" id="ai" name="insumo"><option value="">Nada</option>{% for i in insumos %}<option value="{{ i.id }}">{{ i.nombre }} ({{ i.unidad }})</option>{% endfor %}</select>
+    <input class="in" id="ac" name="insumo_cantidad" type="number" min="0" step="any" placeholder="Cantidad"></div>
+    <label>Disponible en</label>
+    <div class="checks">{% for c in categorias %}<label><input type="checkbox" name="categorias" value="{{ c.id }}"> {{ c.nombre }}</label>{% endfor %}</div>
+    <button class="btn">Guardar adicional</button>
+  </form>
+</section>
+{% endblock %}
+{% block scripts %}
+<script>
+  document.getElementById("ad").onchange = e => {
+    const o = e.target.selectedOptions[0].dataset, cats = (o.cats || "").split(",");
+    an.value = o.n || ""; ap.value = o.p || ""; ai.value = o.i || ""; ac.value = o.c || "";
+    document.querySelectorAll(".checks input").forEach(c => c.checked = cats.includes(c.value));
+  };
+</script>
+{% endblock %}

@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block titulo %}Pedidos{% endblock %}
+{% block contenido %}
+<section class="pedidos">
+  <div class="filtros">
+    <div class="chips" id="filtros">
+      <button class="on" data-e="">Todos</button>
+      {% for e in estados %}<button data-e="{{ e }}">{{ e }}</button>{% endfor %}
+    </div>
+    <label for="bq" class="sr">Buscar</label>
+    <input class="in" id="bq" placeholder="Buscar ticket o referencia" style="max-width:260px">
+  </div>
+  <div class="card scroll sinpad">
+    <table>
+      <thead><tr><th>Ticket</th><th>Hora</th><th>Referencia</th><th>Tipo</th><th>Productos</th><th class="r">Total</th><th>Estado</th><th></th></tr></thead>
+      <tbody id="filas"><tr><td colspan="8" class="mut">Cargando pedidos…</td></tr></tbody>
+    </table>
+  </div>
+</section>
+<div class="modal" id="m"><div class="box" id="mb"></div></div>
+<div class="toast" id="toast"></div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/pedidos.js') }}"></script>{% endblock %}

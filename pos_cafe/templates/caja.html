@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% block titulo %}Caja{% endblock %}
+{% block contenido %}
+<section class="page">
+{% if not caja %}
+  <form method="post" action="{{ url_for('abrir_caja') }}" class="card">
+    <h2>Abrir caja</h2>
+    <p class="mut">Cuenta el efectivo con el que empiezas el turno.</p>
+    <label for="fondo">Fondo inicial</label>
+    <input class="in" id="fondo" name="fondo" type="number" min="0" step="100" required placeholder="Ej: 100000">
+    <button class="btn">Abrir caja</button>
+  </form>
+{% else %}
+  <div class="card">
+    <h2>Turno actual</h2>
+    <p class="mut">Abierta por {{ caja.abierta_por.nombre }} el {{ caja.abierta_en.strftime('%d/%m/%Y a las %I:%M %p') }}</p>
+    <table>
+      <tr><td>Fondo inicial</td><td class="r">{{ caja.fondo_inicial|cop }}</td></tr>
+      <tr><td>Ventas ({{ resumen.ventas }})</td><td class="r"><b>{{ resumen.total|cop }}</b></td></tr>
+      {% for m, v in resumen.por_metodo.items() %}<tr class="sub"><td>{{ m }}</td><td class="r">{{ v|cop }}</td></tr>{% endfor %}
+      <tr><td>Ingresos</td><td class="r">+ {{ resumen.mov.Ingreso|cop }}</td></tr>
+      <tr><td>Egresos</td><td class="r">− {{ resumen.mov.Egreso|cop }}</td></tr>
+      <tr><td>Retiros</td><td class="r">− {{ resumen.mov.Retiro|cop }}</td></tr>
+      <tr class="fuerte"><td>Efectivo que debe haber</td><td class="r">{{ resumen.esperado|cop }}</td></tr>
+    </table>
+  </div>
+
+  <form method="post" action="{{ url_for('movimiento_caja') }}" class="card">
+    <h2>Registrar movimiento</h2>
+    <p class="mut">Ingresos o salidas de efectivo que no son ventas.</p>
+    <label for="tipo">Tipo</label>
+    <select class="in" id="tipo" name="tipo">{% for t in tipos_mov %}<option>{{ t }}</option>{% endfor %}</select>
+    <label for="monto">Monto</label>
+    <input class="in" id="monto" name="monto" type="number" min="1" step="100" required>
+    <label for="concepto">Concepto</label>
+    <input class="in" id="concepto" name="concepto" required placeholder="Ej: compra de hielo">
+    <button class="btn">Registrar</button>
+    {% if caja.movimientos %}
+    <table class="mt">
+      {% for m in caja.movimientos|reverse %}
+      <tr><td>{{ m.fecha.strftime('%I:%M %p') }}</td><td>{{ m.tipo }} · {{ m.concepto }}</td>
+        <td class="r">{{ '+' if m.tipo == 'Ingreso' else '−' }} {{ m.monto|cop }}</td></tr>
+      {% endfor %}
+    </table>
+    {% endif %}
+  </form>
+
+  <form method="post" action="{{ url_for('cerrar_caja') }}" class="card">
+    <h2>Cerrar caja</h2>
+    <p class="mut">Cuenta el efectivo del cajón. El sistema calcula la diferencia.</p>
+    <label for="contado">Efectivo contado</label>
+    <input class="in" id="contado" name="contado" type="number" min="0" step="100" required>
+    <p id="dif" class="mut"></p>
+    <label for="obs">Observaciones</label>
+    <input class="in" id="obs" name="observaciones" placeholder="Opcional">
+    <button class="btn red">Cerrar caja</button>
+  </form>
+{% endif %}
+
+  <div class="card ancho2">
+    <h2>Historial de cierres</h2>
+    {% if historial %}
+    <div class="scroll"><table>
+      <tr><th>Cierre</th><th>Cajero</th><th class="r">Ventas</th><th class="r">Esperado</th><th class="r">Contado</th><th class="r">Diferencia</th></tr>
+      {% for h in historial %}
+      <tr><td>{{ h.cerrada_en.strftime('%d/%m %I:%M %p') }}</td><td>{{ h.cerrada_por.nombre }}</td>
+        <td class="r">{{ h.total_ventas|cop }}</td><td class="r">{{ h.efectivo_esperado|cop }}</td>
+        <td class="r">{{ h.efectivo_contado|cop }}</td>
+        <td class="r {{ 'neg' if h.diferencia < 0 else ('pos' if h.diferencia > 0) }}">{{ '−' if h.diferencia < 0 }}{{ h.diferencia|abs|cop }}</td></tr>
+      {% endfor %}
+    </table></div>
+    {% else %}<p class="mut">Aún no hay cierres registrados.</p>{% endif %}
+  </div>
+</section>
+{% endblock %}
+{% block scripts %}{% if caja %}
+<script>
+  const esperado = {{ resumen.esperado }}, f = n => "$" + Math.round(n).toLocaleString("es-CO");
+  document.getElementById("contado").oninput = e => {
+    const d = (+e.target.value || 0) - esperado;
+    document.getElementById("dif").textContent = !e.target.value ? "" :
+      d === 0 ? "Cuadra exacto." : (d > 0 ? "Sobrante de " : "Faltante de ") + f(Math.abs(d));
+  };
+</script>
+{% endif %}{% endblock %}

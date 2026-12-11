@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>{% block titulo %}Café Central{% endblock %} · POS</title>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/pos.css') }}">
+</head>
+<body data-admin="{{ 1 if current_user.es_admin else 0 }}">
+<header>
+  <div class="logo">☕</div><b>Café Central</b><span class="t">Terminal 01</span>
+  <span class="sp"></span>
+  <span class="t">{{ current_user.nombre }} ({{ current_user.rol }})</span>
+  {% if caja_actual %}<a href="{{ url_for('caja') }}" class="pill">Caja abierta</a>
+  {% else %}<a href="{{ url_for('caja') }}" class="pill off">Caja cerrada</a>{% endif %}
+  <span class="t" id="clock"></span>
+  <a href="{{ url_for('logout') }}" class="t salir">Salir</a>
+</header>
+
+<div class="app">
+  <nav aria-label="Módulos">
+    <a title="Punto de venta" href="{{ url_for('pos') }}" class="{{ 'on' if activo == 'pos' }}">🧾</a>
+    <a title="Caja" href="{{ url_for('caja') }}" class="{{ 'on' if activo == 'caja' }}">💵</a>
+    {% if current_user.es_admin %}
+    <a title="Productos" href="{{ url_for('productos') }}" class="{{ 'on' if activo == 'productos' }}">🏷️</a>
+    <a title="Usuarios" href="{{ url_for('usuarios') }}" class="{{ 'on' if activo == 'usuarios' }}">👥</a>
+    {% endif %}
+    <a title="Pedidos" href="{{ url_for('pedidos') }}" class="{{ 'on' if activo == 'pedidos' }}">📋</a>
+    <a title="Cocina" href="{{ url_for('cocina') }}" class="{{ 'on' if activo == 'cocina' }}">👨‍🍳</a>
+    <span class="prox" title="Próximamente: Dashboard">📊</span>
+    <a title="Inventario" href="{{ url_for('inventario') }}" class="{{ 'on' if activo == 'inventario' }} badge-wrap">📦{% if insumos_bajos %}<span class="badge" aria-label="{{ insumos_bajos }} insumos con stock bajo">{{ insumos_bajos }}</span>{% endif %}</a>
+  </nav>
+  {% block contenido %}{% endblock %}
+</div>
+
+{% with mensajes = get_flashed_messages(with_categories=true) %}
+  {% for cat, msg in mensajes %}<div class="flash {{ cat }}" role="status">{{ msg }}</div>{% endfor %}
+{% endwith %}
+<script>
+  setInterval(() => document.getElementById("clock").textContent = new Date().toLocaleString("es-CO",
+    { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }), 1000);
+  setTimeout(() => document.querySelectorAll(".flash").forEach(e => e.remove()), 4000);
+</script>
+{% block scripts %}{% endblock %}
+</body>
+</html>
