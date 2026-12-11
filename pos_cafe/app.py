@@ -23,7 +23,12 @@ if not SECRET_KEY:
         raise RuntimeError("Falta la variable de entorno SECRET_KEY en Render.")
     SECRET_KEY = "clave-solo-para-desarrollo-local"
 app.config["SECRET_KEY"] = SECRET_KEY
-db_url = os.getenv("DATABASE_URL", "sqlite:///pos_cafe.db").replace("postgres://", "postgresql://", 1)
+db_url = os.getenv("DATABASE_URL", "sqlite:///pos_cafe.db")
+# Forzar el driver psycopg2 (SQLAlchemy 2.1+ usaría psycopg v3 con "postgresql://")
+for prefijo in ("postgres://", "postgresql://"):
+    if db_url.startswith(prefijo):
+        db_url = "postgresql+psycopg2://" + db_url[len(prefijo):]
+        break
 app.config["SQLALCHEMY_DATABASE_URI"] = db_url
 if db_url.startswith("postgresql"):
     # Neon suspende la base cuando no hay actividad: revisa la conexión antes de usarla y recíclala
