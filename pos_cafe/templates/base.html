@@ -28,7 +28,7 @@
     {% endif %}
     <a title="Pedidos" href="{{ url_for('pedidos') }}" class="{{ 'on' if activo == 'pedidos' }}">📋</a>
     <a title="Cocina" href="{{ url_for('cocina') }}" class="{{ 'on' if activo == 'cocina' }}">👨‍🍳</a>
-    <span class="prox" title="Próximamente: Dashboard">📊</span>
+    {% if current_user.es_admin %}<a title="Dashboard" href="{{ url_for('dashboard') }}" class="{{ 'on' if activo == 'dashboard' }}">📊</a>{% endif %}
     <a title="Inventario" href="{{ url_for('inventario') }}" class="{{ 'on' if activo == 'inventario' }} badge-wrap">📦{% if insumos_bajos %}<span class="badge" aria-label="{{ insumos_bajos }} insumos con stock bajo">{{ insumos_bajos }}</span>{% endif %}</a>
   </nav>
   {% block contenido %}{% endblock %}

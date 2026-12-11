@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block titulo %}Dashboard{% endblock %}
+{% block contenido %}
+<section class="page dash">
+  <div class="card ancho2 dash-cab">
+    <div><h2>Resumen del día</h2><p class="mut" id="sub">Cargando…</p></div>
+    <div class="dash-fecha">
+      <label for="fecha" class="sr">Día</label>
+      <input class="in" type="date" id="fecha" value="{{ hoy }}" max="{{ hoy }}">
+      <button type="button" class="mini" id="hoy">Hoy</button>
+    </div>
+  </div>
+
+  <div class="ancho2 kpis">
+    <div class="card kpi"><span class="kl">Ventas del día</span><b class="kv" id="k-total">—</b><small class="kd" id="d-total"></small></div>
+    <div class="card kpi"><span class="kl">Pedidos</span><b class="kv" id="k-pedidos">—</b><small class="kd" id="d-pedidos"></small></div>
+    <div class="card kpi"><span class="kl">Ticket promedio</span><b class="kv" id="k-ticket">—</b><small class="kd" id="d-ticket"></small></div>
+  </div>
+
+  <div class="card ancho2">
+    <div class="cab"><h2>Ventas por hora</h2><span class="mut" id="pico"></span></div>
+    <div class="hscroll"><div class="horas" id="horas" role="img" aria-label="Ventas por hora"></div></div>
+  </div>
+
+  <div class="ancho2 dos-cols">
+  <div class="card">
+    <h2>Más vendidos</h2>
+    <p class="mut">Unidades vendidas en el día</p>
+    <div id="top"></div>
+  </div>
+
+  <div class="card">
+    <div class="cab"><h2>Stock bajo</h2><span id="bajo-chip"></span></div>
+    <p class="mut">Estado actual del inventario</p>
+    <div id="bajos"></div>
+    <a class="btn gris" href="{{ url_for('inventario') }}">Ir a Inventario</a>
+  </div>
+  </div>
+</section>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>{% endblock %}

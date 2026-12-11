@@ -616,6 +616,71 @@ def ventas_hoy():
     return jsonify(cantidad=len(vs), total=sum(v.total for v in vs))
 
 
+# ======================= DASHBOARD =======================
+HORA_ABRE, HORA_CIERRA = 7, 19  # rango mínimo que muestra la gráfica por hora; se amplía si hay ventas fuera de él
+
+
+def resumen_dia(inicio):
+    """Totales de un día (de 00:00 a 23:59). Los pedidos anulados no cuentan como venta."""
+    ventas = Venta.query.filter(Venta.fecha >= inicio, Venta.fecha < inicio + timedelta(days=1)).all()
+    validas = [v for v in ventas if v.estado != "Cancelado"]
+    total = sum(v.total or 0 for v in validas)
+    return {"ventas": validas, "total": total, "pedidos": len(validas),
+            "ticket": round(total / len(validas)) if validas else 0, "anulados": len(ventas) - len(validas)}
+
+
+@app.route("/dashboard")
+@login_required
+@admin_requerido
+def dashboard():
+    return render_template("dashboard.html", activo="dashboard", hoy=inicio_hoy().date().isoformat())
+
+
+@app.get("/api/dashboard")
+@login_required
+@admin_requerido
+def api_dashboard():
+    try:
+        dia = datetime.strptime(request.args.get("fecha", ""), "%Y-%m-%d")
+    except ValueError:
+        dia = inicio_hoy()
+    fin = dia + timedelta(days=1)
+    hoy, anterior = resumen_dia(dia), resumen_dia(dia - timedelta(days=1))
+
+    # Ventas por hora (se agrupa en Python para que funcione igual en SQLite y PostgreSQL)
+    por_hora = {}
+    for v in hoy["ventas"]:
+        h = por_hora.setdefault(v.fecha.hour, {"total": 0, "pedidos": 0})
+        h["total"] += v.total or 0
+        h["pedidos"] += 1
+    horas = sorted(por_hora)
+    desde, hasta = min([HORA_ABRE] + horas), max([HORA_CIERRA] + horas)
+    ventas_por_hora = [{"hora": h, "total": por_hora.get(h, {}).get("total", 0),
+                        "pedidos": por_hora.get(h, {}).get("pedidos", 0)} for h in range(desde, hasta + 1)]
+
+    # Productos más vendidos del día, por unidades
+    unidades = db.func.sum(VentaDetalle.cantidad)
+    filas = (db.session.query(VentaDetalle.producto_id, db.func.max(VentaDetalle.nombre), unidades)
+             .join(Venta, Venta.id == VentaDetalle.venta_id)
+             .filter(Venta.fecha >= dia, Venta.fecha < fin, Venta.estado != "Cancelado")
+             .group_by(VentaDetalle.producto_id)
+             .order_by(unidades.desc(), db.func.max(VentaDetalle.nombre)).limit(5).all())
+
+    # Stock bajo: es el estado actual del inventario, no depende del día elegido
+    bajos = Insumo.query.filter(Insumo.activo.is_(True), Insumo.stock <= Insumo.stock_minimo).all()
+    bajos.sort(key=lambda i: (i.stock / i.stock_minimo) if i.stock_minimo else i.stock)
+
+    return jsonify(
+        fecha=dia.date().isoformat(), es_hoy=dia == inicio_hoy(),
+        total=hoy["total"], pedidos=hoy["pedidos"], ticket=hoy["ticket"], anulados=hoy["anulados"],
+        anterior={"total": anterior["total"], "pedidos": anterior["pedidos"], "ticket": anterior["ticket"]},
+        por_hora=ventas_por_hora,
+        mas_vendidos=[{"nombre": n, "unidades": int(u)} for _, n, u in filas],
+        stock_bajo={"cantidad": len(bajos),
+                    "items": [{"nombre": i.nombre, "stock": round(i.stock, 1), "minimo": i.stock_minimo,
+                               "unidad": i.unidad} for i in bajos[:8]]})
+
+
 # ======================= CAJA =======================
 @app.route("/caja")
 @login_required
