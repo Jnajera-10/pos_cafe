@@ -1,6 +1,6 @@
 import os
 import json
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from functools import wraps
 from flask import Flask, render_template, jsonify, request, redirect, url_for, flash, abort
 from flask_sqlalchemy import SQLAlchemy
@@ -10,9 +10,24 @@ from flask_login import LoginManager, UserMixin, login_user, logout_user, login_
 from werkzeug.security import generate_password_hash, check_password_hash
 
 app = Flask(__name__)
-app.config["SECRET_KEY"] = os.getenv("SECRET_KEY", "cambia-esta-clave-en-produccion")
+
+def ahora_co():
+    """Hora actual de Colombia (UTC-5, sin horario de verano), sin zona, para guardar en la base."""
+    return datetime.now(timezone(timedelta(hours=-5))).replace(tzinfo=None)
+
+
+EN_RENDER = bool(os.getenv("RENDER"))  # Render define esta variable automáticamente
+SECRET_KEY = os.getenv("SECRET_KEY")
+if not SECRET_KEY:
+    if EN_RENDER:
+        raise RuntimeError("Falta la variable de entorno SECRET_KEY en Render.")
+    SECRET_KEY = "clave-solo-para-desarrollo-local"
+app.config["SECRET_KEY"] = SECRET_KEY
 db_url = os.getenv("DATABASE_URL", "sqlite:///pos_cafe.db").replace("postgres://", "postgresql://", 1)
 app.config["SQLALCHEMY_DATABASE_URI"] = db_url
+if db_url.startswith("postgresql"):
+    # Neon suspende la base cuando no hay actividad: revisa la conexión antes de usarla y recíclala
+    app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {"pool_pre_ping": True, "pool_recycle": 280}
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 db = SQLAlchemy(app)
 migrate = Migrate(app, db, directory=os.path.join(os.path.dirname(os.path.abspath(__file__)), "migrations"),
@@ -164,13 +179,13 @@ class MovimientoInventario(db.Model):
     venta_id = db.Column(db.Integer, db.ForeignKey("ventas.id"))
     usuario_id = db.Column(db.Integer, db.ForeignKey("usuarios.id"))
     usuario = db.relationship("Usuario")
-    fecha = db.Column(db.DateTime, default=datetime.now)
+    fecha = db.Column(db.DateTime, default=ahora_co)
 
 
 class CajaSesion(db.Model):
     __tablename__ = "caja_sesiones"
     id = db.Column(db.Integer, primary_key=True)
-    abierta_en = db.Column(db.DateTime, default=datetime.now)
+    abierta_en = db.Column(db.DateTime, default=ahora_co)
     abierta_por_id = db.Column(db.Integer, db.ForeignKey("usuarios.id"))
     abierta_por = db.relationship("Usuario", foreign_keys=[abierta_por_id])
     fondo_inicial = db.Column(db.Integer, default=0)
@@ -196,7 +211,7 @@ class MovimientoCaja(db.Model):
     tipo = db.Column(db.String(20))  # Ingreso, Egreso, Retiro
     monto = db.Column(db.Integer, nullable=False)
     concepto = db.Column(db.String(150))
-    fecha = db.Column(db.DateTime, default=datetime.now)
+    fecha = db.Column(db.DateTime, default=ahora_co)
     usuario_id = db.Column(db.Integer, db.ForeignKey("usuarios.id"))
     usuario = db.relationship("Usuario")
 
@@ -204,7 +219,7 @@ class MovimientoCaja(db.Model):
 class Venta(db.Model):
     __tablename__ = "ventas"
     id = db.Column(db.Integer, primary_key=True)
-    fecha = db.Column(db.DateTime, default=datetime.now)
+    fecha = db.Column(db.DateTime, default=ahora_co)
     usuario_id = db.Column(db.Integer, db.ForeignKey("usuarios.id"))
     usuario = db.relationship("Usuario", foreign_keys=[usuario_id])
     caja_id = db.Column(db.Integer, db.ForeignKey("caja_sesiones.id"))
@@ -253,7 +268,7 @@ class PedidoSuspendido(db.Model):
     __tablename__ = "pedidos_suspendidos"
     id = db.Column(db.Integer, primary_key=True)
     referencia = db.Column(db.String(60))
-    fecha = db.Column(db.DateTime, default=datetime.now)
+    fecha = db.Column(db.DateTime, default=ahora_co)
     usuario_id = db.Column(db.Integer, db.ForeignKey("usuarios.id"))
     usuario = db.relationship("Usuario")
     datos = db.Column(db.Text, nullable=False)  # JSON con items, descuento, nota y tipo
@@ -482,7 +497,7 @@ def crear_venta():
 
 # ======================= COCINA Y PEDIDOS =======================
 def inicio_hoy():
-    return datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    return ahora_co().replace(hour=0, minute=0, second=0, microsecond=0)
 
 
 @app.route("/cocina")
@@ -510,7 +525,7 @@ def api_pedidos():
     texto = (request.args.get("q") or "").strip().lower().lstrip("#")
     if texto:
         pedidos = [p for p in pedidos if texto in str(p["id"]).zfill(4) or texto in p["referencia"].lower()]
-    return jsonify(pedidos=pedidos, ahora=datetime.now().isoformat())
+    return jsonify(pedidos=pedidos, ahora=ahora_co().isoformat())
 
 
 @app.post("/api/pedidos/<int:vid>/estado")
@@ -518,7 +533,7 @@ def api_pedidos():
 def cambiar_estado_pedido(vid):
     v = db.get_or_404(Venta, vid)
     nuevo = (request.get_json(silent=True) or {}).get("estado")
-    ahora = datetime.now()
+    ahora = ahora_co()
     if nuevo == "Cancelado":
         if not current_user.es_admin:
             return jsonify(error="Solo un administrador puede anular pedidos."), 403
@@ -579,7 +594,7 @@ def borrar_suspendido(sid):
 @app.get("/api/ventas/hoy")
 @login_required
 def ventas_hoy():
-    hoy = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    hoy = ahora_co().replace(hour=0, minute=0, second=0, microsecond=0)
     vs = Venta.query.filter(Venta.fecha >= hoy, Venta.estado != "Cancelado").all()
     return jsonify(cantidad=len(vs), total=sum(v.total for v in vs))
 
@@ -639,7 +654,7 @@ def cerrar_caja():
         flash("Escribe el efectivo contado para cerrar la caja.", "error")
         return redirect(url_for("caja"))
     r = resumen_caja(c)
-    c.cerrada_en, c.cerrada_por_id = datetime.now(), current_user.id
+    c.cerrada_en, c.cerrada_por_id = ahora_co(), current_user.id
     c.total_ventas, c.efectivo_esperado, c.efectivo_contado = r["total"], r["esperado"], contado
     c.diferencia = contado - r["esperado"]
     c.observaciones = request.form.get("observaciones", "").strip()[:255]

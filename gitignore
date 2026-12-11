@@ -1,0 +1,22 @@
+# Entornos virtuales
+venv/
+.venv/
+env/
+
+# Python
+__pycache__/
+*.pyc
+
+# Bases de datos locales (SQLite)
+*.db
+instance/
+
+# Secretos
+.env
+.env.*
+
+# Editor / sistema
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
