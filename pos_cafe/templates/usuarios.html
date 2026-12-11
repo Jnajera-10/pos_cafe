@@ -4,25 +4,51 @@
 <section class="page">
   <div class="card ancho2">
     <h2>Empleados</h2>
+    <p class="mut">Crea cuentas para recepcionistas, cambia su rol o contraseña, desactívalas o elimínalas.</p>
     <div class="scroll"><table>
       <tr><th>Nombre</th><th>Usuario</th><th>Rol</th><th>Estado</th><th></th></tr>
       {% for u in lista %}
-      <tr><td>{{ u.nombre }}</td><td>{{ u.usuario }}</td><td>{{ u.rol }}</td>
+      <tr><td>{{ u.nombre }}</td><td>{{ u.usuario }}</td>
+        <td><span class="rol-chip {{ 'admin' if u.es_admin }}">{{ u.rol }}</span></td>
         <td>{{ 'Activo' if u.activo else 'Inactivo' }}</td>
-        <td class="r">{% if u.id != current_user.id %}
+        <td class="r"><div class="acc-fila">
+          <a class="mini" href="{{ url_for('rendimiento_empleado', uid=u.id) }}">Rendimiento</a>
+          <button type="button" class="mini" data-editar="{{ u.id }}" data-nombre="{{ u.nombre }}" data-usuario="{{ u.usuario }}" data-rol="{{ u.rol }}">Editar</button>
+          {% if u.id != current_user.id %}
           <form method="post" action="{{ url_for('cambiar_estado', uid=u.id) }}">
-            <button class="mini">{{ 'Desactivar' if u.activo else 'Activar' }}</button></form>{% endif %}</td></tr>
+            <button class="mini">{{ 'Desactivar' if u.activo else 'Activar' }}</button></form>
+          <button type="button" class="mini rojo" data-eliminar="{{ u.id }}" data-nombre="{{ u.nombre }}">Eliminar</button>
+          {% endif %}
+        </div></td></tr>
       {% endfor %}
     </table></div>
   </div>
+
   <form method="post" class="card">
     <h2>Nuevo empleado</h2>
     <label for="n">Nombre</label><input class="in" id="n" name="nombre" required>
     <label for="us">Usuario</label><input class="in" id="us" name="usuario" required autocomplete="off">
     <label for="cl">Contraseña (mínimo 6 caracteres)</label><input class="in" id="cl" name="clave" type="password" minlength="6" required autocomplete="new-password">
     <label for="rol">Rol</label>
-    <select class="in" id="rol" name="rol">{% for r in roles %}<option>{{ r }}</option>{% endfor %}</select>
+    <select class="in" id="rol" name="rol">{% for r in roles %}<option {{ 'selected' if r == 'Recepcionista' }}>{{ r }}</option>{% endfor %}</select>
     <button class="btn">Crear empleado</button>
   </form>
+
+  <div class="card">
+    <h2>Permisos por rol</h2>
+    <p class="mut">Se asignan al elegir el rol de cada empleado.</p>
+    <ul class="permisos" style="list-style:disc">
+      {% for rol, items in permisos.items() %}
+      <li style="list-style:none;margin-left:0"><h3>{{ rol }}</h3></li>
+      {% for it in items %}<li>{{ it }}</li>{% endfor %}
+      {% endfor %}
+    </ul>
+  </div>
 </section>
+
+<div class="modal" id="m"><div class="box" id="mb"></div></div>
+{% endblock %}
+{% block scripts %}
+<script>window.ROLES = {{ roles|tojson }};</script>
+<script src="{{ url_for('static', filename='js/usuarios.js') }}"></script>
 {% endblock %}

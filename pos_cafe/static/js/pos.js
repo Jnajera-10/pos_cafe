@@ -249,18 +249,42 @@ $("bp").onclick = () => {
   actualizar();
 };
 
+// Cada intento de cobro lleva un token. Si la petición se repite igual (doble clic, reintento por mala señal),
+// el servidor reconoce el token y devuelve la misma venta en lugar de registrar otra.
+let intento = { firma: "", token: "" };
+function tokenDeVenta(firma) {
+  if (intento.firma != firma) {
+    const azar = (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2)).replace(/-/g, "");
+    intento = { firma, token: azar.slice(0, 32) };
+  }
+  return intento.token;
+}
+
+function felicitar(metas, uid) {
+  // Se marca como ya felicitado para que el panel "Mi rendimiento" no repita el mismo aviso
+  try { metas.forEach(m => localStorage.setItem(`felicitado:${uid}:${m.objetivo_id}:${m.inicio}`, "1")); } catch {}
+  const texto = metas.map(m => `tu objetivo ${m.periodo.toLowerCase()} de ${f(m.monto)}`).join(" y ");
+  modal(`<h3>🎉 ¡Felicitaciones!</h3><p>Alcanzaste ${esc(texto)}. ¡Excelente trabajo!</p>
+    <div class="fl"><button class="ok" id="x">Seguir vendiendo</button></div>`);
+  $("x").onclick = cerrar;
+}
+
 async function cobrar(pagos) {
   $("cf").disabled = true;
   try {
-    const d = await api("/api/ventas", { method: "POST", body: JSON.stringify({
+    const cuerpo = {
       items: cart, metodo_pago: method, tipo, referencia: $("rf").value, descuento_pct: disc, nota: note,
       recibido: method == "Efectivo" ? (+$("rc").value || null) : null,
-      pagos: method == "Pago mixto" ? pagos : [], suspendido_id: suspendidoId }) });
+      pagos: method == "Pago mixto" ? pagos : [], suspendido_id: suspendidoId };
+    cuerpo.token = tokenDeVenta(JSON.stringify(cuerpo));
+    const d = await api("/api/ventas", { method: "POST", body: JSON.stringify(cuerpo) });
+    intento = { firma: "", token: "" };
     cerrar();
     if (suspendidoId) $("ns").textContent = Math.max(0, +$("ns").textContent - 1);
     toast(`Pago registrado · ${method} · Ticket #${String(d.ticket).padStart(4, "0")}` + (d.cambio ? ` · Cambio ${f(d.cambio)}` : ""));
     ticket = d.ticket + 1;
     limpiar();
+    if (d.metas_logradas && d.metas_logradas.length) setTimeout(() => felicitar(d.metas_logradas, d.usuario_id), 600);
   } catch (e) {
     if (e.message != "sesión") toast(e.message == "Failed to fetch" ? "Sin conexión con el servidor. El pago no se registró." : e.message);
     if ($("cf")) $("cf").disabled = false;

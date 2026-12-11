@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block titulo %}Objetivos de ventas{% endblock %}
+{% block contenido %}
+<section class="page">
+  <form method="post" action="{{ url_for('guardar_objetivo') }}" class="card">
+    <h2>Nuevo objetivo de ventas</h2>
+    <p class="mut">Para un recepcionista o para todo el equipo.</p>
+    <label for="o-us">Aplica a</label>
+    <select class="in" id="o-us" name="usuario">
+      <option value="">Todo el equipo</option>
+      {% for r in recepcionistas %}<option value="{{ r.id }}">{{ r.nombre }}</option>{% endfor %}
+    </select>
+    <label for="o-pe">Período</label>
+    <select class="in" id="o-pe" name="periodo">{% for k, v in periodos.items() %}<option value="{{ k }}" {{ 'selected' if k == 'mes' }}>{{ v }}</option>{% endfor %}</select>
+    <label for="o-mo">Monto a vender (COP)</label>
+    <input class="in" id="o-mo" name="monto" type="number" min="1" step="1000" required placeholder="Ej: 5000000">
+    <label for="o-no">Nota (opcional)</label>
+    <input class="in" id="o-no" name="nota" maxlength="150" placeholder="Ej: temporada alta">
+    <button class="btn">Guardar objetivo</button>
+  </form>
+
+  <div class="card">
+    <h2>Cómo funcionan</h2>
+    <ul class="permisos" style="list-style:disc">
+      <li>El objetivo se repite en cada día, semana, quincena o mes, y se calcula con las ventas reales.</li>
+      <li>El objetivo de <b>todo el equipo</b> aplica a cada recepcionista por separado. Si alguien tiene uno propio para ese período, usa el suyo.</li>
+      <li>La semana va de lunes a domingo y las quincenas son del 1 al 15 y del 16 al fin de mes.</li>
+      <li>Los pedidos anulados no suman.</li>
+      <li>Cada cambio queda en el historial del objetivo.</li>
+    </ul>
+  </div>
+
+  <div class="card ancho2">
+    <div class="cab"><h2>Cumplimiento en tiempo real</h2><span class="mut" id="act"></span></div>
+    <div class="scroll"><table class="tabla-eq">
+      <thead><tr><th>Recepcionista</th>{% for v in periodos.values() %}<th>{{ v }} en curso</th>{% endfor %}</tr></thead>
+      <tbody id="cumpl"><tr><td colspan="5" class="mut">Cargando…</td></tr></tbody>
+    </table></div>
+  </div>
+
+  <div class="card ancho2">
+    <h2>Objetivos configurados</h2>
+    <div class="scroll"><table>
+      <tr><th>Aplica a</th><th>Período</th><th class="r">Monto</th><th>Estado</th><th></th></tr>
+      {% for o in lista %}
+      <tr><td><b>{{ o.alcance }}</b>{% if not o.usuario_id %} <span class="etiqueta gris">General</span>{% endif %}</td>
+        <td>{{ periodos[o.periodo] }}</td><td class="r"><b>{{ o.monto|cop }}</b></td>
+        <td>{{ 'Activo' if o.activo else 'Desactivado' }}</td>
+        <td class="r"><div class="acc-fila">
+          <button type="button" class="mini" data-editar="{{ o.id }}" data-monto="{{ o.monto }}" data-titulo="{{ o.alcance }} · {{ periodos[o.periodo] }}">Cambiar monto</button>
+          <button type="button" class="mini" data-hist="{{ o.id }}">Historial</button>
+          <form method="post" action="{{ url_for('estado_objetivo', oid=o.id) }}"><button class="mini">{{ 'Desactivar' if o.activo else 'Reactivar' }}</button></form>
+        </div></td></tr>
+      {% else %}
+      <tr><td colspan="5" class="mut">Aún no hay objetivos. Crea el primero con el formulario.</td></tr>
+      {% endfor %}
+    </table></div>
+  </div>
+</section>
+<div class="modal" id="m"><div class="box" id="mb"></div></div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/objetivos.js') }}"></script>
+{% endblock %}

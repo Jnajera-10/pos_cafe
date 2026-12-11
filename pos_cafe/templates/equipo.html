@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block titulo %}Equipo{% endblock %}
+{% block contenido %}
+<section class="page dash">
+  <div class="card ancho2">
+    <div class="cab"><div><h2>Rendimiento del equipo</h2><p class="mut" id="sub">Cargando…</p></div>
+      <a class="btn gris" style="margin:0" href="{{ url_for('objetivos') }}">🎯 Objetivos de ventas</a></div>
+    <div class="filtros-eq">
+      <div><label for="f-per">Período</label>
+        <select class="in" id="f-per">
+          {% for k, v in periodos.items() %}<option value="{{ k }}" {{ 'selected' if k == 'mes' }}>{{ v }}</option>{% endfor %}
+          <option value="rango">Rango de fechas</option>
+        </select></div>
+      <div id="g-ref"><label for="f-ref">Día de referencia</label><input class="in" type="date" id="f-ref" value="{{ hoy }}" max="{{ hoy }}"></div>
+      <div id="g-desde" hidden><label for="f-desde">Desde</label><input class="in" type="date" id="f-desde" max="{{ hoy }}"></div>
+      <div id="g-hasta" hidden><label for="f-hasta">Hasta</label><input class="in" type="date" id="f-hasta" value="{{ hoy }}" max="{{ hoy }}"></div>
+      <button type="button" class="mini" id="f-hoy">Hoy</button>
+    </div>
+    <details class="mt"><summary class="mut" style="cursor:pointer">Empleados <span id="n-sel">(todos)</span></summary>
+      <div class="emp-checks" id="emps">
+        {% for e in empleados %}<label><input type="checkbox" value="{{ e.id }}"> {{ e.nombre }}{{ '' if e.activo else ' (inactivo)' }}</label>{% endfor %}
+      </div>
+      <p class="mut mt">Sin marcar nadie se muestran todos los recepcionistas activos.</p>
+    </details>
+  </div>
+
+  <div class="ancho2 kpis">
+    <div class="card kpi"><span class="kl">Vendido en el período</span><b class="kv" id="k-total">—</b></div>
+    <div class="card kpi"><span class="kl">Transacciones</span><b class="kv" id="k-trans">—</b></div>
+    <div class="card kpi"><span class="kl">Ticket promedio</span><b class="kv" id="k-ticket">—</b></div>
+    <div class="card kpi"><span class="kl">Quien más vendió</span><b class="kv" id="k-lider" style="font-size:22px">—</b></div>
+  </div>
+
+  <div class="ancho2 grafs">
+    <div class="card"><h2>Ventas por empleado</h2><p class="mut">Total vendido en el período. El primero va en naranja.</p><div class="barras" id="g-ventas"></div></div>
+    <div class="card"><h2>Cumplimiento del objetivo</h2><p class="mut">Avance frente a la meta del período. La línea naranja marca el 100 %.</p><div class="barras" id="g-cumpl"></div></div>
+  </div>
+
+  <div class="card ancho2">
+    <h2>Comparativo de empleados</h2>
+    <div class="scroll"><table class="tabla-eq">
+      <thead><tr><th>#</th><th>Empleado</th><th class="r">Ventas del día</th><th class="r">Ventas de la semana</th><th class="r">Ventas del mes</th>
+        <th class="r">Objetivo</th><th>Cumplimiento</th><th class="r">Transacciones</th><th class="r">Ticket promedio</th></tr></thead>
+      <tbody id="filas"><tr><td colspan="9" class="mut">Cargando…</td></tr></tbody>
+    </table></div>
+    <p class="mut mt" id="nota-tabla"></p>
+  </div>
+</section>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/equipo.js') }}"></script>{% endblock %}

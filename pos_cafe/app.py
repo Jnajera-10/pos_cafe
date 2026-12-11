@@ -1,12 +1,15 @@
 import io
 import os
 import json
+import math
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from flask import Flask, render_template, jsonify, request, redirect, url_for, flash, abort, Response
 from flask_sqlalchemy import SQLAlchemy
 from flask_migrate import Migrate, upgrade as migrar, stamp
 from sqlalchemy import inspect
+from sqlalchemy.orm import selectinload
+from sqlalchemy.exc import IntegrityError
 from flask_login import LoginManager, UserMixin, login_user, logout_user, login_required, current_user
 from werkzeug.security import generate_password_hash, check_password_hash
 
@@ -47,7 +50,18 @@ login_manager.login_message = "Inicia sesión para continuar."
 IVA = 0.19
 METODOS = ["Efectivo", "Tarjeta", "Nequi", "Daviplata", "Transferencia", "Pago mixto"]
 TIPOS = ["Mesa", "Para llevar", "Domicilio"]
-ROLES = ["Administrador", "Cajero"]
+ROL_ADMIN, ROL_RECEPCIONISTA = "Administrador", "Recepcionista"
+ROLES = [ROL_ADMIN, ROL_RECEPCIONISTA]
+# Qué puede hacer cada rol. El control real está en los decoradores y en las consultas; esto es lo que se muestra en Usuarios.
+PERMISOS = {
+    ROL_ADMIN: ["Acceso completo al sistema", "Gestiona usuarios, roles y objetivos de venta",
+                "Ve las ventas y estadísticas de todo el equipo", "Anula pedidos, administra productos e inventario"],
+    ROL_RECEPCIONISTA: ["Vende en el punto de venta, caja, pedidos, cocina e inventario",
+                        "Ve solo sus propias ventas, estadísticas e historial", "Consulta su objetivo y su avance",
+                        "No ve ventas ni datos de otros empleados"],
+}
+# Períodos de los objetivos de ventas: clave -> etiqueta
+PERIODOS = {"dia": "Día", "semana": "Semana", "quincena": "Quincena", "mes": "Mes"}
 TIPOS_MOV = ["Ingreso", "Egreso", "Retiro"]
 ESTADOS = ["Pendiente", "En preparación", "Listo", "Entregado", "Cancelado"]
 SIGUIENTE = {"Pendiente": "En preparación", "En preparación": "Listo", "Listo": "Entregado"}
@@ -64,7 +78,7 @@ class Usuario(UserMixin, db.Model):
     nombre = db.Column(db.String(80), nullable=False)
     usuario = db.Column(db.String(40), unique=True, nullable=False)
     clave_hash = db.Column(db.String(255), nullable=False)
-    rol = db.Column(db.String(20), default="Cajero")
+    rol = db.Column(db.String(20), default=ROL_RECEPCIONISTA)
     activo = db.Column(db.Boolean, default=True)
 
     @property
@@ -73,7 +87,7 @@ class Usuario(UserMixin, db.Model):
 
     @property
     def es_admin(self):
-        return self.rol == "Administrador"
+        return self.rol == ROL_ADMIN
 
     def set_clave(self, clave):
         self.clave_hash = generate_password_hash(clave)
@@ -235,6 +249,7 @@ class MovimientoCaja(db.Model):
 
 class Venta(db.Model):
     __tablename__ = "ventas"
+    __table_args__ = (db.Index("ix_ventas_usuario_fecha", "usuario_id", "fecha"),)
     id = db.Column(db.Integer, primary_key=True)
     fecha = db.Column(db.DateTime, default=ahora_co)
     usuario_id = db.Column(db.Integer, db.ForeignKey("usuarios.id"))
@@ -257,13 +272,16 @@ class Venta(db.Model):
     entregado_en = db.Column(db.DateTime)
     cancelado_en = db.Column(db.DateTime)
     cancelado_por_id = db.Column(db.Integer, db.ForeignKey("usuarios.id"))
+    token = db.Column(db.String(40), unique=True, index=True)  # evita registrar dos veces la misma venta (doble clic, reintento)
 
-    def to_pedido(self):
+    def to_pedido(self, con_dinero=True):
+        """con_dinero=False es lo que ve la cocina o quien no es dueño de la venta: sin total, método ni vendedor."""
         return {"id": self.id, "hora": self.fecha.strftime("%I:%M %p").lower(), "fecha": self.fecha.isoformat(),
                 "listo_en": self.listo_en.isoformat() if self.listo_en else None,
                 "referencia": self.referencia or "", "tipo": self.tipo, "estado": self.estado,
-                "nota": self.nota or "", "total": self.total, "metodo": self.metodo_pago,
-                "cajero": self.usuario.nombre if self.usuario else "",
+                "nota": self.nota or "", "total": self.total if con_dinero else None,
+                "metodo": self.metodo_pago if con_dinero else None,
+                "cajero": (self.usuario.nombre if self.usuario else "") if con_dinero else "",
                 "items": [{"nombre": d.nombre, "cantidad": d.cantidad,
                            "detalle": ", ".join(x for x in [d.variante, d.adicionales and "+ " + d.adicionales.replace(", ", ", + ")] if x)}
                           for d in self.detalles]}
@@ -304,10 +322,47 @@ class VentaDetalle(db.Model):
     subtotal = db.Column(db.Integer)
 
 
+class Objetivo(db.Model):
+    """Meta de ventas por período. usuario_id vacío = meta general: aplica a cada integrante del equipo
+    que no tenga una meta propia para ese período. Hay una sola fila por (alcance, período)."""
+    __tablename__ = "objetivos"
+    id = db.Column(db.Integer, primary_key=True)
+    periodo = db.Column(db.String(10), nullable=False)  # dia, semana, quincena, mes
+    usuario_id = db.Column(db.Integer, db.ForeignKey("usuarios.id"))
+    usuario = db.relationship("Usuario", foreign_keys=[usuario_id])
+    monto = db.Column(db.Integer, nullable=False)
+    activo = db.Column(db.Boolean, default=True, nullable=False)
+    creado_por_id = db.Column(db.Integer, db.ForeignKey("usuarios.id"))
+    creado_en = db.Column(db.DateTime, default=ahora_co)
+    historial = db.relationship("ObjetivoHistorial", backref="objetivo", cascade="all, delete-orphan",
+                                order_by="ObjetivoHistorial.id")
+
+    @property
+    def alcance(self):
+        return self.usuario.nombre if self.usuario else "Todo el equipo"
+
+
+class ObjetivoHistorial(db.Model):
+    """Cada creación o cambio de una meta. Guarda el estado resultante para saber qué meta regía en cualquier fecha."""
+    __tablename__ = "objetivos_historial"
+    id = db.Column(db.Integer, primary_key=True)
+    objetivo_id = db.Column(db.Integer, db.ForeignKey("objetivos.id"), nullable=False)
+    fecha = db.Column(db.DateTime, default=ahora_co, nullable=False)
+    usuario_id = db.Column(db.Integer, db.ForeignKey("usuarios.id"))  # quién hizo el cambio
+    usuario = db.relationship("Usuario", foreign_keys=[usuario_id])
+    accion = db.Column(db.String(20), nullable=False)  # Creado, Modificado, Desactivado, Reactivado
+    monto_anterior = db.Column(db.Integer)
+    monto_nuevo = db.Column(db.Integer, nullable=False)
+    activo_nuevo = db.Column(db.Boolean, default=True, nullable=False)
+    nota = db.Column(db.String(150))
+
+
 # ======================= UTILIDADES =======================
 @login_manager.user_loader
 def cargar_usuario(uid):
-    return db.session.get(Usuario, int(uid))
+    u = db.session.get(Usuario, int(uid))
+    # Un usuario desactivado pierde la sesión en la siguiente petición, no solo al volver a entrar
+    return u if u and u.activo else None
 
 
 def admin_requerido(f):
@@ -326,7 +381,7 @@ def caja_actual():
 def monto(valor):
     try:
         n = int(float(str(valor).replace(".", "").replace(",", "") or 0))
-    except ValueError:
+    except (ValueError, OverflowError):  # "abc", "nan", "inf"
         return None
     return n if n >= 0 else None
 
@@ -458,6 +513,12 @@ def crear_venta():
     if not caja:
         return jsonify(error="La caja está cerrada. Ábrela para registrar ventas."), 409
     data = request.get_json(silent=True) or {}
+    # El vendedor SIEMPRE es quien tiene la sesión abierta: cualquier "usuario" que llegue en el cuerpo se ignora.
+    token = str(data.get("token") or "")[:40] or None
+    if token:  # reintento o doble clic de una venta que ya se registró: devuelve esa misma venta
+        previa = Venta.query.filter_by(token=token).first()
+        if previa:
+            return respuesta_venta_repetida(previa)
     items = data.get("items") or []
     if not items:
         return jsonify(error="La orden no tiene productos."), 400
@@ -473,7 +534,7 @@ def crear_venta():
     detalles, bruto = res
     total = round(bruto * (1 - desc / 100))
     base = round(total / (1 + IVA))
-    venta = Venta(usuario_id=current_user.id, caja_id=caja.id, tipo=tipo, metodo_pago=metodo,
+    venta = Venta(usuario_id=current_user.id, caja_id=caja.id, tipo=tipo, metodo_pago=metodo, token=token,
                   descuento_pct=desc, nota=(data.get("nota") or "")[:255], detalles=detalles,
                   referencia=(data.get("referencia") or "").strip()[:60] or None,
                   bruto=bruto, total=total, base=base, iva=total - base)
@@ -499,17 +560,35 @@ def crear_venta():
                 return jsonify(error="El efectivo recibido no cubre el total."), 400
             venta.recibido, venta.cambio = recibido, recibido - total
 
+    antes = progreso_objetivos(current_user.id)  # para saber si ESTA venta hace llegar a alguna meta al 100 %
     if data.get("suspendido_id"):
         sp = db.session.get(PedidoSuspendido, int(data["suspendido_id"]))
         if sp:
             db.session.delete(sp)
     db.session.add(venta)
-    db.session.flush()  # para tener venta.id
-    # La venta nunca se bloquea por inventario: si el stock queda negativo, se ve como alerta en Inventario
-    for insumo, cant in consumo_de_venta(items).items():
-        mover_inventario(insumo, -cant, "Venta", f"Ticket #{venta.id:04d}", venta.id)
-    db.session.commit()
-    return jsonify(ok=True, ticket=venta.id, total=total, cambio=venta.cambio or 0), 201
+    try:
+        db.session.flush()  # para tener venta.id (y que la base rechace un token repetido)
+        # La venta nunca se bloquea por inventario: si el stock queda negativo, se ve como alerta en Inventario
+        for insumo, cant in consumo_de_venta(items).items():
+            mover_inventario(insumo, -cant, "Venta", f"Ticket #{venta.id:04d}", venta.id)
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        previa = Venta.query.filter_by(token=token).first() if token else None
+        if previa:  # dos peticiones iguales llegaron a la vez: ganó la primera
+            return respuesta_venta_repetida(previa)
+        raise
+    logradas = [o for o in progreso_objetivos(current_user.id)
+                if o["vendido"] >= o["monto"] and not any(a["objetivo_id"] == o["objetivo_id"] and a["vendido"] >= a["monto"] for a in antes)]
+    return jsonify(ok=True, ticket=venta.id, total=total, cambio=venta.cambio or 0, usuario_id=current_user.id,
+                   metas_logradas=[{"objetivo_id": o["objetivo_id"], "inicio": o["inicio"], "periodo": o["etiqueta"],
+                                    "monto": o["monto"]} for o in logradas]), 201
+
+
+def respuesta_venta_repetida(venta):
+    if venta.usuario_id != current_user.id:  # un token nunca debe servir para ver la venta de otro
+        return jsonify(error="Token de venta no válido."), 409
+    return jsonify(ok=True, ticket=venta.id, total=venta.total, cambio=venta.cambio or 0, repetida=True, metas_logradas=[]), 200
 
 
 # ======================= COCINA Y PEDIDOS =======================
@@ -529,16 +608,23 @@ def pedidos():
     return render_template("pedidos.html", activo="pedidos", estados=ESTADOS)
 
 
+def puede_ver_dinero(venta):
+    """Solo el administrador y el vendedor de la venta ven sus montos; los demás (cocina) ven únicamente el pedido."""
+    return current_user.es_admin or venta.usuario_id == current_user.id
+
+
 @app.get("/api/pedidos")
 @login_required
 def api_pedidos():
     q = Venta.query.filter(Venta.fecha >= inicio_hoy())
-    if request.args.get("activos"):  # lo que ve la cocina
+    if request.args.get("activos"):  # lo que ve la cocina: todos los pedidos en curso, sin importes ajenos
         q = q.filter(Venta.estado.in_(["Pendiente", "En preparación", "Listo"]))
-    elif request.args.get("estado") in ESTADOS:
-        q = q.filter(Venta.estado == request.args["estado"])
+    else:  # lista de pedidos: un recepcionista solo ve los suyos (el filtro se aplica en la consulta)
+        q = ventas_visibles(q)
+        if request.args.get("estado") in ESTADOS:
+            q = q.filter(Venta.estado == request.args["estado"])
     orden = Venta.fecha.asc() if request.args.get("activos") else Venta.fecha.desc()
-    pedidos = [v.to_pedido() for v in q.order_by(orden).all()]
+    pedidos = [v.to_pedido(puede_ver_dinero(v)) for v in q.order_by(orden).all()]
     texto = (request.args.get("q") or "").strip().lower().lstrip("#")
     if texto:
         pedidos = [p for p in pedidos if texto in str(p["id"]).zfill(4) or texto in p["referencia"].lower()]
@@ -567,7 +653,7 @@ def cambiar_estado_pedido(vid):
         setattr(v, campo, ahora)
     v.estado = nuevo
     db.session.commit()
-    return jsonify(ok=True, pedido=v.to_pedido())
+    return jsonify(ok=True, pedido=v.to_pedido(puede_ver_dinero(v)))
 
 
 # ======================= PEDIDOS SUSPENDIDOS =======================
@@ -612,7 +698,7 @@ def borrar_suspendido(sid):
 @login_required
 def ventas_hoy():
     hoy = ahora_co().replace(hour=0, minute=0, second=0, microsecond=0)
-    vs = Venta.query.filter(Venta.fecha >= hoy, Venta.estado != "Cancelado").all()
+    vs = ventas_visibles(Venta.query).filter(Venta.fecha >= hoy, Venta.estado != "Cancelado").all()
     return jsonify(cantidad=len(vs), total=sum(v.total for v in vs))
 
 
@@ -686,8 +772,10 @@ def api_dashboard():
 @login_required
 def caja():
     c = caja_actual()
-    historial = (CajaSesion.query.filter(CajaSesion.cerrada_en.isnot(None))
-                 .order_by(CajaSesion.cerrada_en.desc()).limit(20).all())
+    cierres = CajaSesion.query.filter(CajaSesion.cerrada_en.isnot(None))
+    if not current_user.es_admin:  # el historial de cierres es información administrativa: solo ve los que cerró él
+        cierres = cierres.filter(CajaSesion.cerrada_por_id == current_user.id)
+    historial = cierres.order_by(CajaSesion.cerrada_en.desc()).limit(20).all()
     return render_template("caja.html", activo="caja", caja=c, resumen=resumen_caja(c) if c else None,
                            historial=historial, tipos_mov=TIPOS_MOV)
 
@@ -952,7 +1040,376 @@ def movimiento_inventario():
     return redirect(url_for("inventario"))
 
 
+# ======================= RENDIMIENTO Y OBJETIVOS =======================
+# La regla de oro: un recepcionista solo llega a SUS ventas. Por eso no hay ningún parámetro "usuario" en sus rutas
+# (/api/mi/...) y, además, cada función que recibe un uid vuelve a comprobarlo (solo_si_es_suyo).
+MAX_OBJETIVO = 10_000_000_000
+
+
+def ventas_visibles(q):
+    """Limita una consulta de Venta a lo que el usuario actual puede ver: todo (administrador) o solo lo suyo."""
+    return q if current_user.es_admin else q.filter(Venta.usuario_id == current_user.id)
+
+
+def solo_si_es_suyo(uid):
+    if not current_user.es_admin and uid != current_user.id:
+        abort(403)
+
+
+def parse_fecha(txt):
+    try:
+        return datetime.strptime(txt or "", "%Y-%m-%d")
+    except ValueError:
+        return None
+
+
+def ventana(periodo, dia):
+    """(inicio, fin) del período que contiene a `dia`; fin es exclusivo. Semana de lunes a domingo,
+    quincenas del 1 al 15 y del 16 al fin de mes."""
+    d = datetime(dia.year, dia.month, dia.day)
+    if periodo == "dia":
+        return d, d + timedelta(days=1)
+    if periodo == "semana":
+        ini = d - timedelta(days=d.weekday())
+        return ini, ini + timedelta(days=7)
+    mes_siguiente = (d.replace(day=28) + timedelta(days=4)).replace(day=1)
+    if periodo == "mes":
+        return d.replace(day=1), mes_siguiente
+    if periodo == "quincena":
+        return (d.replace(day=1), d.replace(day=16)) if d.day <= 15 else (d.replace(day=16), mes_siguiente)
+    raise ValueError(periodo)
+
+
+def info_ventana(ini, fin):
+    return {"inicio": ini.date().isoformat(), "fin": (fin - timedelta(days=1)).date().isoformat()}
+
+
+def totales_por_usuario(ini, fin, usuarios=None):
+    """{usuario_id: (cantidad de ventas, total vendido)} sumado en la base con datos reales. Los pedidos anulados no cuentan."""
+    q = (db.session.query(Venta.usuario_id, db.func.count(Venta.id), db.func.coalesce(db.func.sum(Venta.total), 0))
+         .filter(Venta.fecha >= ini, Venta.fecha < fin, Venta.estado != "Cancelado"))
+    if usuarios is not None:
+        q = q.filter(Venta.usuario_id.in_(usuarios))
+    return {uid: (int(n), int(t)) for uid, n, t in q.group_by(Venta.usuario_id).all()}
+
+
+def cargar_objetivos():
+    objs = Objetivo.query.options(selectinload(Objetivo.historial)).all()
+    return {(o.usuario_id, o.periodo): o for o in objs}
+
+
+def monto_vigente(obj, momento):
+    """Monto que tenía la meta en `momento`, según su historial (None si aún no existía o estaba desactivada).
+    Así un cambio de meta no reescribe el cumplimiento de períodos pasados."""
+    antes = [h for h in obj.historial if h.fecha <= momento]
+    if not antes:
+        return None
+    ultimo = antes[-1]
+    return ultimo.monto_nuevo if ultimo.activo_nuevo else None
+
+
+def objetivo_para(objs, uid, periodo, momento):
+    """La meta de un usuario en un período: la suya si tiene una activa; si no, la general del equipo."""
+    for clave, origen in (((uid, periodo), "individual"), ((None, periodo), "equipo")):
+        o = objs.get(clave)
+        monto_o = monto_vigente(o, momento) if o else None
+        if monto_o:
+            return {"monto": monto_o, "origen": origen, "objetivo_id": o.id}
+    return None
+
+
+def avance(vendido, monto_meta):
+    pct = math.floor(vendido / monto_meta * 1000) / 10 if monto_meta else 0  # 1 decimal, sin redondear hacia arriba
+    return {"vendido": vendido, "monto": monto_meta, "pendiente": max(0, monto_meta - vendido),
+            "pct": pct, "cumplido": vendido >= monto_meta}
+
+
+def progreso_objetivos(uid, ahora=None, totales=None):
+    """Avance de un usuario en cada meta que tiene vigente, para el período actual."""
+    ahora = ahora or ahora_co()
+    objs, lista = cargar_objetivos(), []
+    for periodo, etiqueta in PERIODOS.items():
+        meta = objetivo_para(objs, uid, periodo, ahora)
+        if not meta:
+            continue
+        ini, fin = ventana(periodo, ahora)
+        n, vendido = (totales or {}).get(periodo) or totales_por_usuario(ini, fin, [uid]).get(uid, (0, 0))
+        lista.append({"periodo": periodo, "etiqueta": etiqueta, "origen": meta["origen"], "objetivo_id": meta["objetivo_id"],
+                      **info_ventana(ini, fin), **avance(vendido, meta["monto"])})
+    return lista
+
+
+def panel_usuario(uid):
+    """Todo lo que muestra el panel de rendimiento de una persona."""
+    solo_si_es_suyo(uid)
+    u = db.get_or_404(Usuario, uid)
+    ahora, periodos = ahora_co(), {}
+    for periodo in PERIODOS:
+        ini, fin = ventana(periodo, ahora)
+        n, t = totales_por_usuario(ini, fin, [uid]).get(uid, (0, 0))
+        periodos[periodo] = {"ventas": n, "total": t, "ticket": round(t / n) if n else 0, **info_ventana(ini, fin)}
+    return {"usuario": {"id": u.id, "nombre": u.nombre, "rol": u.rol}, "periodos": periodos,
+            "objetivos": progreso_objetivos(uid, ahora, {k: (v["ventas"], v["total"]) for k, v in periodos.items()}),
+            "actualizado": ahora.isoformat()}
+
+
+def listar_ventas(uid, desde, hasta, pagina, por_pagina=20):
+    """Historial de ventas de una persona, con filtro de fechas y paginado. Las anuladas se listan pero no suman."""
+    solo_si_es_suyo(uid)
+    q = Venta.query.filter(Venta.usuario_id == uid)
+    if desde:
+        q = q.filter(Venta.fecha >= desde)
+    if hasta:
+        q = q.filter(Venta.fecha < hasta + timedelta(days=1))
+    validas = q.filter(Venta.estado != "Cancelado")
+    n, total = validas.with_entities(db.func.count(Venta.id), db.func.coalesce(db.func.sum(Venta.total), 0)).one()
+    cuantas = q.count()
+    filas = (q.options(selectinload(Venta.detalles)).order_by(Venta.fecha.desc(), Venta.id.desc())
+             .offset((pagina - 1) * por_pagina).limit(por_pagina).all())
+    return {"pagina": pagina, "paginas": max(1, math.ceil(cuantas / por_pagina)), "cantidad": int(n), "total": int(total),
+            "ticket": round(total / n) if n else 0,
+            "ventas": [{"id": v.id, "fecha": v.fecha.isoformat(), "tipo": v.tipo, "metodo": v.metodo_pago, "total": v.total,
+                        "estado": v.estado, "referencia": v.referencia or "",
+                        "items": ", ".join((f"{d.cantidad} " if d.cantidad > 1 else "") + d.nombre for d in v.detalles)} for v in filas]}
+
+
+def args_historial():
+    try:
+        pagina = max(1, int(request.args.get("pagina") or 1))
+    except ValueError:
+        pagina = 1
+    return parse_fecha(request.args.get("desde")), parse_fecha(request.args.get("hasta")), pagina
+
+
+# ---- Para el recepcionista (sin parámetro de usuario: siempre es quien tiene la sesión) ----
+@app.route("/mi-rendimiento")
+@login_required
+def mi_rendimiento():
+    return render_template("rendimiento.html", activo="rendimiento", api_base="/api/mi", titulo="Mi rendimiento",
+                           propio=True, nombre=current_user.nombre)
+
+
+@app.get("/api/mi/rendimiento")
+@login_required
+def api_mi_rendimiento():
+    return jsonify(panel_usuario(current_user.id))
+
+
+@app.get("/api/mi/ventas")
+@login_required
+def api_mis_ventas():
+    return jsonify(listar_ventas(current_user.id, *args_historial()))
+
+
+# ---- Para el administrador ----
+@app.route("/equipo/<int:uid>")
+@login_required
+@admin_requerido
+def rendimiento_empleado(uid):
+    u = db.get_or_404(Usuario, uid)
+    return render_template("rendimiento.html", activo="equipo", api_base=f"/api/equipo/{u.id}", titulo=f"Rendimiento de {u.nombre}",
+                           propio=False, nombre=u.nombre)
+
+
+@app.get("/api/equipo/<int:uid>/rendimiento")
+@login_required
+@admin_requerido
+def api_rendimiento_empleado(uid):
+    return jsonify(panel_usuario(uid))
+
+
+@app.get("/api/equipo/<int:uid>/ventas")
+@login_required
+@admin_requerido
+def api_ventas_empleado(uid):
+    db.get_or_404(Usuario, uid)
+    return jsonify(listar_ventas(uid, *args_historial()))
+
+
+@app.route("/equipo")
+@login_required
+@admin_requerido
+def equipo():
+    con_ventas = db.session.query(Venta.usuario_id).filter(Venta.usuario_id.isnot(None)).distinct()
+    empleados = (Usuario.query.filter(db.or_(Usuario.rol == ROL_RECEPCIONISTA, Usuario.id.in_(con_ventas)))
+                 .order_by(Usuario.nombre).all())
+    return render_template("equipo.html", activo="equipo", hoy=inicio_hoy().date().isoformat(), periodos=PERIODOS,
+                           empleados=empleados)
+
+
+@app.get("/api/equipo")
+@login_required
+@admin_requerido
+def api_equipo():
+    periodo, hoy, ahora = request.args.get("periodo", "mes"), inicio_hoy(), ahora_co()
+    ref = min(parse_fecha(request.args.get("fecha")) or hoy, hoy)
+    if periodo == "rango":
+        desde, hasta = parse_fecha(request.args.get("desde")), parse_fecha(request.args.get("hasta"))
+        if not desde or not hasta or desde > hasta:
+            return jsonify(error="Elige un rango de fechas válido."), 400
+        ini, fin, ref = desde, hasta + timedelta(days=1), hasta
+    elif periodo in PERIODOS:
+        ini, fin = ventana(periodo, ref)
+    else:
+        return jsonify(error="Período no válido."), 400
+
+    ids = []
+    for x in (request.args.get("usuarios") or "").split(","):
+        if x.strip().isdigit():
+            ids.append(int(x))
+    en_periodo = totales_por_usuario(ini, fin)
+    dia, semana, mes = (totales_por_usuario(*ventana(p, ref)) for p in ("dia", "semana", "mes"))
+    if ids:
+        usuarios = Usuario.query.filter(Usuario.id.in_(ids)).all()
+    else:  # todos los recepcionistas activos, más cualquiera que haya vendido en el período
+        usuarios = Usuario.query.filter(db.or_(db.and_(Usuario.rol == ROL_RECEPCIONISTA, Usuario.activo.is_(True)),
+                                               Usuario.id.in_(list(en_periodo)))).all()
+    objs, momento = cargar_objetivos(), min(fin - timedelta(seconds=1), ahora)
+    filas = []
+    for u in usuarios:
+        n, t = en_periodo.get(u.id, (0, 0))
+        meta = objetivo_para(objs, u.id, periodo, momento) if periodo in PERIODOS else None
+        filas.append({"id": u.id, "nombre": u.nombre, "activo": u.activo, "rol": u.rol,
+                      "dia": dia.get(u.id, (0, 0))[1], "semana": semana.get(u.id, (0, 0))[1], "mes": mes.get(u.id, (0, 0))[1],
+                      "transacciones": n, "total": t, "ticket": round(t / n) if n else 0,
+                      "objetivo": {"origen": meta["origen"], **avance(t, meta["monto"])} if meta else None})
+    filas.sort(key=lambda f: (-f["total"], f["nombre"].lower()))
+    total, trans = sum(f["total"] for f in filas), sum(f["transacciones"] for f in filas)
+    return jsonify(periodo=periodo, referencia=ref.date().isoformat(), **info_ventana(ini, fin), empleados=filas,
+                   resumen={"total": total, "transacciones": trans, "ticket": round(total / trans) if trans else 0,
+                            "lider": filas[0]["nombre"] if filas and filas[0]["total"] > 0 else None})
+
+
+# ---- Objetivos de ventas (administrador) ----
+def registrar_historial(o, accion, anterior=None, nota=""):
+    db.session.add(ObjetivoHistorial(objetivo=o, usuario_id=current_user.id, accion=accion, monto_anterior=anterior,
+                                     monto_nuevo=o.monto, activo_nuevo=o.activo, nota=(nota or "").strip()[:150] or None,
+                                     fecha=ahora_co()))
+
+
+def meta_valida(valor):
+    return valor is not None and 0 < valor <= MAX_OBJETIVO
+
+
+@app.route("/objetivos")
+@login_required
+@admin_requerido
+def objetivos():
+    lista = Objetivo.query.options(selectinload(Objetivo.usuario)).all()
+    orden = list(PERIODOS)
+    lista.sort(key=lambda o: (o.usuario_id is not None, o.alcance.lower(), orden.index(o.periodo)))
+    recepcionistas = Usuario.query.filter_by(rol=ROL_RECEPCIONISTA, activo=True).order_by(Usuario.nombre).all()
+    return render_template("objetivos.html", activo="objetivos", lista=lista, periodos=PERIODOS, recepcionistas=recepcionistas)
+
+
+@app.post("/objetivos")
+@login_required
+@admin_requerido
+def guardar_objetivo():
+    f = request.form
+    periodo, valor, uid = f.get("periodo"), monto(f.get("monto")), (f.get("usuario") or "").strip()
+    destino = db.session.get(Usuario, int(uid)) if uid.isdigit() else None
+    if (uid and (not destino or not destino.activo)) or periodo not in PERIODOS or not meta_valida(valor):
+        flash("Elige el período, a quién aplica y un monto mayor que cero.", "error")
+        return redirect(url_for("objetivos"))
+    o = Objetivo.query.filter_by(periodo=periodo, usuario_id=destino.id if destino else None).first()
+    if o and o.activo:
+        flash(f"Ya existe un objetivo {PERIODOS[periodo].lower()} para {o.alcance}. Edítalo en la lista.", "error")
+        return redirect(url_for("objetivos"))
+    if o:  # existía pero estaba desactivado: se reactiva con el nuevo monto, conservando su historial
+        anterior, o.monto, o.activo = o.monto, valor, True
+        registrar_historial(o, "Reactivado", anterior, f.get("nota"))
+    else:
+        o = Objetivo(periodo=periodo, usuario_id=destino.id if destino else None, monto=valor, activo=True,
+                     creado_por_id=current_user.id)
+        db.session.add(o)
+        registrar_historial(o, "Creado", None, f.get("nota"))
+    db.session.commit()
+    flash(f"Objetivo {PERIODOS[periodo].lower()} de {cop(valor)} guardado para {destino.nombre if destino else 'todo el equipo'}.", "ok")
+    return redirect(url_for("objetivos"))
+
+
+@app.post("/objetivos/<int:oid>/editar")
+@login_required
+@admin_requerido
+def editar_objetivo(oid):
+    o = db.get_or_404(Objetivo, oid)
+    valor = monto(request.form.get("monto"))
+    if not meta_valida(valor):
+        flash("Escribe un monto mayor que cero.", "error")
+    elif valor == o.monto:
+        flash("El monto es el mismo; no hay cambios.", "error")
+    else:
+        anterior, o.monto = o.monto, valor
+        registrar_historial(o, "Modificado", anterior, request.form.get("nota"))
+        db.session.commit()
+        flash(f"Objetivo actualizado: de {cop(anterior)} a {cop(valor)}.", "ok")
+    return redirect(url_for("objetivos"))
+
+
+@app.post("/objetivos/<int:oid>/estado")
+@login_required
+@admin_requerido
+def estado_objetivo(oid):
+    o = db.get_or_404(Objetivo, oid)
+    o.activo = not o.activo
+    registrar_historial(o, "Reactivado" if o.activo else "Desactivado", o.monto)
+    db.session.commit()
+    flash(f"Objetivo {'reactivado' if o.activo else 'desactivado'}.", "ok")
+    return redirect(url_for("objetivos"))
+
+
+@app.get("/api/objetivos/<int:oid>/historial")
+@login_required
+@admin_requerido
+def historial_objetivo(oid):
+    o = db.get_or_404(Objetivo, oid)
+    return jsonify(alcance=o.alcance, periodo=PERIODOS[o.periodo],
+                   historial=[{"fecha": h.fecha.isoformat(), "accion": h.accion, "anterior": h.monto_anterior,
+                               "nuevo": h.monto_nuevo, "por": h.usuario.nombre if h.usuario else "", "nota": h.nota or ""}
+                              for h in reversed(o.historial)])
+
+
+@app.get("/api/objetivos/cumplimiento")
+@login_required
+@admin_requerido
+def cumplimiento_objetivos():
+    """Cumplimiento en tiempo real de cada recepcionista activo, en el período en curso de cada meta."""
+    ahora, objs = ahora_co(), cargar_objetivos()
+    usuarios = Usuario.query.filter_by(rol=ROL_RECEPCIONISTA, activo=True).order_by(Usuario.nombre).all()
+    totales = {p: totales_por_usuario(*ventana(p, ahora)) for p in PERIODOS}
+    filas = []
+    for u in usuarios:
+        celdas = {}
+        for p in PERIODOS:
+            meta = objetivo_para(objs, u.id, p, ahora)
+            celdas[p] = {"origen": meta["origen"], **avance(totales[p].get(u.id, (0, 0))[1], meta["monto"])} if meta else None
+        filas.append({"id": u.id, "nombre": u.nombre, "metas": celdas})
+    return jsonify(empleados=filas, actualizado=ahora.isoformat())
+
+
+@app.errorhandler(403)
+def prohibido(e):
+    if request.path.startswith("/api/"):
+        return jsonify(error="No tienes permiso para ver esto."), 403
+    return e
+
+
 # ======================= USUARIOS =======================
+def admins_restantes(excluyendo_id):
+    return Usuario.query.filter(Usuario.rol == ROL_ADMIN, Usuario.activo.is_(True), Usuario.id != excluyendo_id).count()
+
+
+def tiene_actividad(uid):
+    """¿Hay registros que apuntan a este usuario (ventas, cajas, movimientos, cambios de metas)? Entonces no se puede borrar."""
+    consultas = [Venta.query.filter(db.or_(Venta.usuario_id == uid, Venta.cancelado_por_id == uid)),
+                 CajaSesion.query.filter(db.or_(CajaSesion.abierta_por_id == uid, CajaSesion.cerrada_por_id == uid)),
+                 MovimientoCaja.query.filter_by(usuario_id=uid), MovimientoInventario.query.filter_by(usuario_id=uid),
+                 PedidoSuspendido.query.filter_by(usuario_id=uid), Objetivo.query.filter_by(creado_por_id=uid),
+                 ObjetivoHistorial.query.filter_by(usuario_id=uid)]
+    return any(q.first() is not None for q in consultas)
+
+
 @app.route("/usuarios", methods=["GET", "POST"])
 @login_required
 @admin_requerido
@@ -966,13 +1423,36 @@ def usuarios():
         elif Usuario.query.filter_by(usuario=usuario).first():
             flash("Ese nombre de usuario ya existe.", "error")
         else:
-            u = Usuario(nombre=nombre, usuario=usuario, rol=rol)
+            u = Usuario(nombre=nombre[:80], usuario=usuario[:40], rol=rol)
             u.set_clave(clave)
             db.session.add(u)
             db.session.commit()
             flash(f"Usuario {nombre} creado.", "ok")
         return redirect(url_for("usuarios"))
-    return render_template("usuarios.html", activo="usuarios", lista=Usuario.query.order_by(Usuario.nombre).all(), roles=ROLES)
+    return render_template("usuarios.html", activo="usuarios", lista=Usuario.query.order_by(Usuario.nombre).all(),
+                           roles=ROLES, permisos=PERMISOS)
+
+
+@app.post("/usuarios/<int:uid>/editar")
+@login_required
+@admin_requerido
+def editar_usuario(uid):
+    u = db.get_or_404(Usuario, uid)
+    nombre, usuario = request.form.get("nombre", "").strip(), request.form.get("usuario", "").strip().lower()
+    rol, clave = request.form.get("rol"), request.form.get("clave", "")
+    if not nombre or not usuario or rol not in ROLES or (clave and len(clave) < 6):
+        flash("Revisa el nombre, el usuario y el rol. La contraseña nueva, si la escribes, debe tener al menos 6 caracteres.", "error")
+    elif Usuario.query.filter(Usuario.usuario == usuario, Usuario.id != u.id).first():
+        flash("Ese nombre de usuario ya existe.", "error")
+    elif u.rol == ROL_ADMIN and rol != ROL_ADMIN and u.activo and admins_restantes(u.id) == 0:
+        flash("Debe quedar al menos un administrador activo.", "error")
+    else:
+        u.nombre, u.usuario, u.rol = nombre[:80], usuario[:40], rol
+        if clave:
+            u.set_clave(clave)
+        db.session.commit()
+        flash(f"Datos de {u.nombre} actualizados.", "ok")
+    return redirect(url_for("usuarios"))
 
 
 @app.post("/usuarios/<int:uid>/estado")
@@ -982,10 +1462,33 @@ def cambiar_estado(uid):
     u = db.get_or_404(Usuario, uid)
     if u.id == current_user.id:
         flash("No puedes desactivar tu propio usuario.", "error")
+    elif u.activo and u.rol == ROL_ADMIN and admins_restantes(u.id) == 0:
+        flash("Debe quedar al menos un administrador activo.", "error")
     else:
         u.activo = not u.activo
         db.session.commit()
         flash(f"{u.nombre} {'activado' if u.activo else 'desactivado'}.", "ok")
+    return redirect(url_for("usuarios"))
+
+
+@app.post("/usuarios/<int:uid>/eliminar")
+@login_required
+@admin_requerido
+def eliminar_usuario(uid):
+    u = db.get_or_404(Usuario, uid)
+    if u.id == current_user.id:
+        flash("No puedes eliminar tu propio usuario.", "error")
+    elif u.activo and u.rol == ROL_ADMIN and admins_restantes(u.id) == 0:
+        flash("Debe quedar al menos un administrador activo.", "error")
+    elif tiene_actividad(u.id):
+        flash(f"{u.nombre} ya tiene ventas o movimientos registrados, así que no se puede eliminar sin perder el historial. Desactívalo.", "error")
+    else:
+        nombre = u.nombre
+        for o in Objetivo.query.filter_by(usuario_id=u.id).all():  # sus metas propias se van con él
+            db.session.delete(o)
+        db.session.delete(u)
+        db.session.commit()
+        flash(f"Usuario {nombre} eliminado.", "ok")
     return redirect(url_for("usuarios"))
 
 
@@ -1050,8 +1553,8 @@ def seed_inventario():
 
 def seed():
     if not Usuario.query.first():
-        for nombre, usuario, clave, rol in [("Administrador", "admin", "admin123", "Administrador"),
-                                            ("Carlos M.", "carlos", "cajero123", "Cajero")]:
+        for nombre, usuario, clave, rol in [("Administrador", "admin", "admin123", ROL_ADMIN),
+                                            ("Carlos M.", "carlos", "cajero123", ROL_RECEPCIONISTA)]:
             u = Usuario(nombre=nombre, usuario=usuario, rol=rol)
             u.set_clave(clave)
             db.session.add(u)

@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block titulo %}{{ titulo }}{% endblock %}
+{% block contenido %}
+<section class="page" id="rend" data-api="{{ api_base }}" data-propio="{{ 1 if propio else 0 }}">
+  <div class="card ancho2 dash-cab">
+    <div>
+      <h2>{{ titulo }}</h2>
+      <p class="mut" id="sub">Cargando…</p>
+    </div>
+    {% if not propio %}<a class="btn gris" style="margin:0" href="{{ url_for('equipo') }}">← Volver al equipo</a>{% endif %}
+  </div>
+
+  <div class="ancho2 kpis">
+    <div class="card kpi"><span class="kl">Vendido hoy</span><b class="kv" id="k-dia">—</b><small class="kd" id="s-dia"></small></div>
+    <div class="card kpi"><span class="kl">Vendido esta semana</span><b class="kv" id="k-semana">—</b><small class="kd" id="s-semana"></small></div>
+    <div class="card kpi"><span class="kl">Vendido este mes</span><b class="kv" id="k-mes">—</b><small class="kd" id="s-mes"></small></div>
+  </div>
+
+  <div class="ancho2" id="metas"></div>
+
+  <div class="card ancho2">
+    <div class="cab"><h2>Historial de ventas</h2>
+      <div class="dash-fecha">
+        <label for="desde" class="sr">Desde</label><input class="in" type="date" id="desde">
+        <label for="hasta" class="sr">Hasta</label><input class="in" type="date" id="hasta">
+        <button type="button" class="mini" id="limpiar">Quitar filtro</button>
+      </div>
+    </div>
+    <p class="mut" id="hist-res"></p>
+    <div class="scroll"><table>
+      <thead><tr><th>Ticket</th><th>Fecha</th><th>Tipo</th><th>Pago</th><th>Productos</th><th class="r">Total</th><th>Estado</th></tr></thead>
+      <tbody id="ventas"><tr><td colspan="7" class="mut">Cargando…</td></tr></tbody>
+    </table></div>
+    <div class="paginado"><button type="button" class="mini" id="ant">← Anterior</button><span class="mut" id="pag"></span><button type="button" class="mini" id="sig">Siguiente →</button></div>
+  </div>
+</section>
+<div class="modal" id="m"><div class="box celebra" id="mb"></div></div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/rendimiento.js') }}"></script>{% endblock %}
