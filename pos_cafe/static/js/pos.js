@@ -59,7 +59,7 @@ function grid() {
     (p.nombre.toLowerCase().includes(s) || p.codigo.toLowerCase().includes(s)));
   $("grid").innerHTML = lista.map(p => `
     <button class="p" data-i="${p.id}" aria-label="Agregar ${esc(p.nombre)}">
-      <div class="img">${p.emoji}</div><div class="n">${esc(p.nombre)}</div>
+      <div class="img">${p.imagen ? `<img src="${p.imagen}" alt="" loading="lazy">` : p.emoji}</div><div class="n">${esc(p.nombre)}</div>
       <div class="pr">${p.variantes.length ? "desde " : ""}${f(p.precio)}</div><span class="plus">+</span>
     </button>`).join("") || '<p class="empty">Ningún producto coincide con la búsqueda.</p>';
 }
@@ -99,7 +99,7 @@ function limpiar() { cart = []; disc = 0; note = ""; tipo = "Mesa"; suspendidoId
 // ===== Elegir tamaño y adicionales =====
 function opciones(p) {
   let variante = p.variantes.length ? p.variantes[0].id : null, adds = new Set(), cantidad = 1;
-  modal(`<h3>${p.emoji} ${esc(p.nombre)}</h3>
+  modal(`<h3>${p.imagen ? `<img class="mimg" src="${p.imagen}" alt="">` : p.emoji + " "}${esc(p.nombre)}</h3>
     ${p.variantes.length ? `<h4>Tamaño</h4><div class="chips" id="cv">${p.variantes.map(v =>
       `<button data-v="${v.id}">${esc(v.nombre)}<small>${v.extra ? "+ " + f(v.extra) : "Incluido"}</small></button>`).join("")}</div>` : ""}
     ${p.adicionales.length ? `<h4>Adicionales</h4><div class="chips" id="ca">${p.adicionales.map(a =>

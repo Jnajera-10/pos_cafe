@@ -1,8 +1,9 @@
+import io
 import os
 import json
 from datetime import datetime, timedelta, timezone
 from functools import wraps
-from flask import Flask, render_template, jsonify, request, redirect, url_for, flash, abort
+from flask import Flask, render_template, jsonify, request, redirect, url_for, flash, abort, Response
 from flask_sqlalchemy import SQLAlchemy
 from flask_migrate import Migrate, upgrade as migrar, stamp
 from sqlalchemy import inspect
@@ -34,6 +35,7 @@ if db_url.startswith("postgresql"):
     # Neon suspende la base cuando no hay actividad: revisa la conexión antes de usarla y recíclala
     app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {"pool_pre_ping": True, "pool_recycle": 280}
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
+app.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024  # fotos de hasta 8 MB
 db = SQLAlchemy(app)
 migrate = Migrate(app, db, directory=os.path.join(os.path.dirname(os.path.abspath(__file__)), "migrations"),
                   render_as_batch=True)
@@ -131,6 +133,8 @@ class Producto(db.Model):
     categoria = db.relationship("Categoria")
     variantes = db.relationship("Variante", order_by="Variante.orden", cascade="all, delete-orphan")
     receta = db.relationship("RecetaItem", cascade="all, delete-orphan")
+    imagen_v = db.Column(db.Integer)  # versión de la foto; vacío = sin foto
+    imagen_obj = db.relationship("ProductoImagen", uselist=False, cascade="all, delete-orphan")
 
     @property
     def costo(self):
@@ -142,8 +146,16 @@ class Producto(db.Model):
     def to_dict(self):
         return {"id": self.id, "nombre": self.nombre, "precio": self.precio,
                 "emoji": self.emoji, "codigo": self.codigo or "", "categoria": self.categoria.slug,
+                "imagen": url_for("producto_imagen", pid=self.id, v=self.imagen_v) if self.imagen_v else None,
                 "variantes": [{"id": v.id, "nombre": v.nombre, "extra": v.extra} for v in self.variantes],
                 "adicionales": [a.id for a in self.adicionales_permitidos()]}
+
+
+class ProductoImagen(db.Model):
+    """Foto del producto, guardada aparte para no cargarla al listar productos."""
+    __tablename__ = "producto_imagenes"
+    producto_id = db.Column(db.Integer, db.ForeignKey("productos.id"), primary_key=True)
+    datos = db.Column(db.LargeBinary, nullable=False)
 
 
 class Insumo(db.Model):
@@ -689,6 +701,40 @@ def productos():
                            insumos=Insumo.query.filter_by(activo=True).order_by(Insumo.nombre).all())
 
 
+def procesar_imagen(archivo):
+    """Reduce la foto a 600 px como máximo y la guarda como JPEG liviano."""
+    from PIL import Image, ImageOps
+    img = ImageOps.exif_transpose(Image.open(archivo))
+    if img.mode in ("RGBA", "LA", "P"):
+        img = img.convert("RGBA")
+        fondo = Image.new("RGB", img.size, (255, 255, 255))
+        fondo.paste(img, mask=img.split()[-1])
+        img = fondo
+    else:
+        img = img.convert("RGB")
+    img.thumbnail((600, 600))
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=82, optimize=True)
+    return buf.getvalue()
+
+
+@app.route("/productos/<int:pid>/imagen")
+@login_required
+def producto_imagen(pid):
+    img = db.session.get(ProductoImagen, pid)
+    if not img:
+        abort(404)
+    r = Response(img.datos, mimetype="image/jpeg")
+    r.headers["Cache-Control"] = "private, max-age=31536000, immutable"  # la URL cambia con ?v=
+    return r
+
+
+@app.errorhandler(413)
+def archivo_muy_grande(_):
+    flash("La imagen pesa más de 8 MB. Elige una más liviana.", "error")
+    return redirect(request.referrer or url_for("productos"))
+
+
 @app.route("/productos/nuevo", methods=["GET", "POST"])
 @app.route("/productos/<int:pid>", methods=["GET", "POST"])
 @login_required
@@ -703,9 +749,24 @@ def producto_form(pid=None):
         if not f.get("nombre", "").strip() or not precio or not cat:
             flash("El producto necesita nombre, categoría y un precio mayor que cero.", "error")
             return render_template("producto_form.html", activo="productos", p=p, categorias=cats, insumos=insumos)
+        datos_img, archivo = None, request.files.get("imagen")
+        if archivo and archivo.filename:
+            try:
+                datos_img = procesar_imagen(archivo)
+            except Exception:
+                flash("No pude leer esa imagen. Usa un archivo JPG, PNG o WEBP.", "error")
+                return render_template("producto_form.html", activo="productos", p=p, categorias=cats, insumos=insumos)
         p.nombre, p.precio, p.categoria = f["nombre"].strip()[:100], precio, cat
         p.emoji, p.codigo = (f.get("emoji") or "☕").strip()[:10], f.get("codigo", "").strip()[:40] or None
         p.activo = f.get("activo") == "on"
+        if datos_img:
+            if p.imagen_obj:
+                p.imagen_obj.datos = datos_img
+            else:
+                p.imagen_obj = ProductoImagen(datos=datos_img)
+            p.imagen_v = (p.imagen_v or 0) + 1
+        elif f.get("quitar_imagen") == "on":
+            p.imagen_obj, p.imagen_v = None, None
         # Variantes: se reemplazan por las del formulario
         p.variantes = []
         for i, (n, e, fa) in enumerate(zip(f.getlist("var_nombre"), f.getlist("var_extra"), f.getlist("var_factor"))):

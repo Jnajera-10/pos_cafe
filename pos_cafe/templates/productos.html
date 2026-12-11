@@ -10,7 +10,7 @@
       {% for p in lista %}
       {% set base = (p.precio / 1.19) %}
       <tr>
-        <td class="emo">{{ p.emoji }}</td><td><b>{{ p.nombre }}</b>{% if p.codigo %}<small class="mut"> · {{ p.codigo }}</small>{% endif %}</td>
+        <td class="emo">{% if p.imagen_v %}<img class="mini-img" src="{{ url_for('producto_imagen', pid=p.id, v=p.imagen_v) }}" alt="" loading="lazy">{% else %}{{ p.emoji }}{% endif %}</td><td><b>{{ p.nombre }}</b>{% if p.codigo %}<small class="mut"> · {{ p.codigo }}</small>{% endif %}</td>
         <td>{{ p.categoria.nombre }}</td>
         <td class="mut">{{ p.variantes|map(attribute='nombre')|join(', ') or '—' }}</td>
         <td class="r">{{ p.precio|cop }}</td>

@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block titulo %}{{ p.nombre or 'Nuevo producto' }}{% endblock %}
 {% block contenido %}
-<form method="post" class="page">
+<form method="post" class="page" enctype="multipart/form-data">
   <div class="card">
     <h2>{{ 'Editar producto' if p.id else 'Nuevo producto' }}</h2>
     <label for="n">Nombre</label><input class="in" id="n" name="nombre" value="{{ p.nombre or '' }}" required>
@@ -12,6 +12,15 @@
     <div class="dos">
       <div><label for="em">Ícono</label><input class="in" id="em" name="emoji" value="{{ p.emoji or '☕' }}" maxlength="4"></div>
       <div><label for="co">Código</label><input class="in" id="co" name="codigo" value="{{ p.codigo or '' }}"></div>
+    </div>
+    <label for="im">Foto del producto (opcional)</label>
+    <div class="foto">
+      <div class="foto-prev" id="prev">{% if p.imagen_v %}<img src="{{ url_for('producto_imagen', pid=p.id, v=p.imagen_v) }}" alt="">{% else %}<span>{{ p.emoji or '☕' }}</span>{% endif %}</div>
+      <div>
+        <input class="in" id="im" name="imagen" type="file" accept="image/*">
+        <p class="mut">JPG, PNG o WEBP. Se ajusta sola a 600 px. Si no subes foto, se usa el ícono.</p>
+        {% if p.imagen_v %}<label class="chk"><input type="checkbox" name="quitar_imagen"> Quitar la foto actual</label>{% endif %}
+      </div>
     </div>
     <label class="chk"><input type="checkbox" name="activo" {{ 'checked' if p.activo }}> Visible en el punto de venta</label>
   </div>
@@ -49,5 +58,12 @@
   const add = (tpl, box) => document.getElementById(box).append(document.getElementById(tpl).content.cloneNode(true));
   addv.onclick = () => add("tv", "vars");
   addr.onclick = () => add("tr", "rec");
+  im.onchange = () => {
+    const a = im.files[0];
+    if (!a) return;
+    if (a.size > 8 * 1024 * 1024) { alert("La imagen pesa más de 8 MB. Elige una más liviana."); im.value = ""; return; }
+    document.getElementById("prev").innerHTML = "";
+    const i = document.createElement("img"); i.src = URL.createObjectURL(a); document.getElementById("prev").append(i);
+  };
 </script>
 {% endblock %}
