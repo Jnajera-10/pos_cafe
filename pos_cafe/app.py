@@ -1007,6 +1007,32 @@ def seed():
     db.session.commit()
 
 
+# Bebidas embotelladas: se venden por unidad, sin tamaños ni adicionales. Los precios y costos son de ejemplo:
+# ajústalos desde Productos e Inventario. (nombre, precio de venta, costo de compra, emoji)
+SEED_EMBOTELLADAS = [("Agua 600 ml", 3000, 1500, "💧"), ("Agua con gas 600 ml", 3500, 1800, "🫧"),
+                     ("Gatorade", 5500, 3500, "⚡"), ("Speed Max", 4000, 2500, "⚡"),
+                     ("Coca-Cola personal", 4500, 2800, "🥤"), ("Gaseosa Postobón", 4000, 2400, "🥤"),
+                     ("Jugo Hit", 4000, 2300, "🧃"), ("Té Hatsu", 4500, 2800, "🍵")]
+
+
+def seed_embotelladas():
+    """Agrega la categoría de bebidas embotelladas con un insumo por cada una (1 und por venta).
+    Solo actúa si la categoría no existe, así que no vuelve a tocar nada después y sirve también en bases ya en uso."""
+    slug = "bebidas-embotelladas"
+    if Categoria.query.filter_by(slug=slug).first():
+        return
+    cat = Categoria(slug=slug, nombre="Bebidas embotelladas", orden=Categoria.query.count())
+    db.session.add(cat)
+    n = Producto.query.filter(Producto.codigo.like("B%")).count()
+    for nombre, precio, costo, emoji in SEED_EMBOTELLADAS:
+        ins = Insumo.query.filter_by(nombre=nombre).first() or Insumo(
+            nombre=nombre, unidad="und", stock=0, stock_minimo=6, costo_unitario=costo)
+        n += 1
+        db.session.add(Producto(nombre=nombre, precio=precio, emoji=emoji, codigo=f"B{n:03d}", categoria=cat,
+                                receta=[RecetaItem(insumo=ins, cantidad=1)]))
+    db.session.commit()
+
+
 def preparar_base():
     """Aplica las migraciones pendientes al arrancar. Si la base ya tenía tablas creadas
     con la versión anterior (sin migraciones), la marca como versión inicial primero."""
@@ -1016,6 +1042,7 @@ def preparar_base():
     migrar()
     seed()
     seed_inventario()
+    seed_embotelladas()
 
 
 with app.app_context():
