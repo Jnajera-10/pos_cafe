@@ -19,14 +19,24 @@ function detalleLinea(l) {
   const v = prod(l.id).variantes.find(x => x.id == l.variante);
   return [v && v.nombre, ...l.adicionales.map(a => "+ " + adicionales[a].nombre)].filter(Boolean).join(", ");
 }
+// Con stock controlado no se puede pedir más de lo que hay (el servidor lo vuelve a verificar al cobrar)
+function sinCupo(id, extra = 1) {
+  const p = prod(id);
+  if (!p || p.stock == null) return false;
+  const pedido = cart.filter(l => l.id == id).reduce((t, l) => t + l.cantidad, 0);
+  if (pedido + extra <= p.stock) return false;
+  toast(p.stock <= 0 ? p.nombre + " está agotado" : "De " + p.nombre + " solo quedan " + p.stock);
+  return true;
+}
+async function refrescarStock() {
+  try { productos = (await api("/api/catalogo")).productos; grid(); } catch (e) { /* se actualizará en la próxima carga */ }
+}
 function agregar(id, variante = null, adds = [], cantidad = 1) {
+  if (sinCupo(id, cantidad)) return;
   adds = [...adds].sort((a, b) => a - b);
   const igual = cart.find(l => l.id == id && l.variante == variante && l.adicionales.join() == adds.join());
   if (igual) igual.cantidad += cantidad;
   else cart.push({ id, variante, adicionales: adds, cantidad });
-  // La venta no se bloquea, pero el cajero se entera si pide más de lo que hay
-  const p = prod(id), pedido = cart.filter(l => l.id == id).reduce((t, l) => t + l.cantidad, 0);
-  if (p && p.stock != null && pedido > p.stock) toast(p.stock <= 0 ? p.nombre + " está agotado" : "De " + p.nombre + " solo quedan " + p.stock);
   render();
 }
 
@@ -66,7 +76,7 @@ function grid() {
   const lista = productos.filter(p => (cat == "all" || p.categoria == cat) &&
     (p.nombre.toLowerCase().includes(s) || p.codigo.toLowerCase().includes(s)));
   $("grid").innerHTML = lista.map(p => `
-    <button class="p" data-i="${p.id}" aria-label="Agregar ${esc(p.nombre)}">
+    <button class="p${p.stock != null && p.stock <= 0 ? " agot" : ""}" data-i="${p.id}" aria-label="Agregar ${esc(p.nombre)}">
       <div class="img">${p.imagen ? `<img src="${p.imagen}" alt="" loading="lazy">` : p.emoji}</div><div class="n">${esc(p.nombre)}</div>
       <div class="pr">${p.variantes.length ? "desde " : ""}${f(p.precio)}</div><span class="plus">+</span>${etiquetaStock(p)}
     </button>`).join("") || '<p class="empty">Ningún producto coincide con la búsqueda.</p>';
@@ -135,11 +145,12 @@ $("q").oninput = grid;
 $("grid").onclick = e => {
   const b = e.target.closest(".p"); if (!b) return;
   const p = prod(b.dataset.i);
+  if (sinCupo(p.id)) return;
   p.variantes.length || p.adicionales.length ? opciones(p) : agregar(p.id);
 };
 $("items").onclick = e => {
   const a = e.target.dataset.a, d = e.target.dataset.d;
-  if (a) cart[a].cantidad++;
+  if (a && !sinCupo(cart[a].id)) cart[a].cantidad++;
   if (d && --cart[d].cantidad <= 0) cart.splice(d, 1);
   render();
 };
@@ -292,9 +303,11 @@ async function cobrar(pagos) {
     toast(`Pago registrado · ${method} · Ticket #${String(d.ticket).padStart(4, "0")}` + (d.cambio ? ` · Cambio ${f(d.cambio)}` : ""));
     ticket = d.ticket + 1;
     limpiar();
+    refrescarStock();
     if (d.metas_logradas && d.metas_logradas.length) setTimeout(() => felicitar(d.metas_logradas, d.usuario_id), 600);
   } catch (e) {
     if (e.message != "sesión") toast(e.message == "Failed to fetch" ? "Sin conexión con el servidor. El pago no se registró." : e.message);
+    if (e.message.startsWith("Sin stock")) { cerrar(); refrescarStock(); }  // la orden se queda armada para que el cajero la ajuste
     if ($("cf")) $("cf").disabled = false;
   }
 }

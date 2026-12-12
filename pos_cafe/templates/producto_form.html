@@ -47,7 +47,7 @@
 
   <div class="card">
     <h2>Stock del producto</h2>
-    <p class="mut">Para lo que se vende tal cual (una torta, un empaque, una botella). Cada venta descuenta unidades y el cajero ve cuántas quedan. Si el producto ya gasta un insumo en la receta, no hace falta activarlo.</p>
+    <p class="mut">Para lo que se vende tal cual (una torta, un empaque, una botella). Cada venta descuenta unidades, el cajero ve cuántas quedan y no se puede vender más de lo que hay. Si el producto ya gasta un insumo en la receta, no hace falta activarlo.</p>
     <label class="chk"><input type="checkbox" name="controla_stock" id="cs" {{ 'checked' if p.controla_stock }}> Controlar el stock de este producto</label>
     <div class="dos" id="cs-campos">
       <div><label for="st">{{ 'Unidades que hay ahora (conteo real)' if p.id else 'Unidades iniciales' }}</label><input class="in" id="st" name="stock" type="number" min="0" step="1" value="{{ p.stock or 0 }}"></div>

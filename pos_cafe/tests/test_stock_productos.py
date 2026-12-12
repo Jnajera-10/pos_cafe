@@ -41,6 +41,13 @@ class TestStockProductos(unittest.TestCase):
         self.admin = cliente("admin", "admin123")
         self.admin.post("/caja/abrir", data={"fondo": "100000"})
 
+    def tearDown(self):
+        # La base se comparte con las otras pruebas: deja todos los productos como estaban (sin control de stock)
+        with pos.app.app_context():
+            pos.MovimientoProducto.query.delete()
+            pos.Producto.query.update({"controla_stock": False, "stock": 0, "stock_minimo": 0})
+            db.session.commit()
+
     def stock(self):
         with pos.app.app_context():
             return db.session.get(pos.Producto, self.pid).stock
@@ -70,9 +77,47 @@ class TestStockProductos(unittest.TestCase):
         otros = [p for i, p in prods.items() if i != self.pid]
         self.assertTrue(all(p["stock"] is None for p in otros))
 
-    def test_la_venta_no_se_bloquea_si_no_alcanza(self):
-        self.assertEqual(self.vender(12).status_code, 201)
-        self.assertEqual(self.stock(), -2)
+    def test_no_deja_vender_mas_de_lo_que_hay(self):
+        r = self.vender(11)  # hay 10
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("solo quedan 10", r.get_json()["error"])
+        self.assertEqual(self.stock(), 10)
+        with pos.app.app_context():
+            self.assertEqual(pos.Venta.query.count(), 0)
+            self.assertEqual(pos.MovimientoProducto.query.count(), 0)
+
+    def test_deja_vender_justo_lo_que_hay_y_luego_queda_agotado(self):
+        self.assertEqual(self.vender(10).status_code, 201)
+        self.assertEqual(self.stock(), 0)
+        r = self.vender(1)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("agotado", r.get_json()["error"])
+        self.assertEqual(self.stock(), 0)
+
+    def test_suma_las_lineas_repetidas_del_mismo_producto(self):
+        cuerpo = {"items": [{"id": self.pid, "cantidad": 6}, {"id": self.pid, "cantidad": 6}],
+                  "metodo_pago": "Tarjeta", "tipo": "Mesa"}
+        self.assertEqual(self.admin.post("/api/ventas", json=cuerpo).status_code, 400)  # 12 > 10
+        self.assertEqual(self.stock(), 10)
+
+    def test_una_orden_con_un_producto_agotado_no_registra_nada_de_las_demas_lineas(self):
+        with pos.app.app_context():
+            otro = pos.Producto.query.filter(pos.Producto.id != self.pid, ~pos.Producto.variantes.any(),
+                                             ~pos.Producto.receta.any()).first()
+            otro = otro or pos.Producto.query.filter(pos.Producto.id != self.pid, ~pos.Producto.variantes.any()).first()
+            otro_id = otro.id
+        cuerpo = {"items": [{"id": otro_id, "cantidad": 1}, {"id": self.pid, "cantidad": 99}],
+                  "metodo_pago": "Tarjeta", "tipo": "Mesa"}
+        self.assertEqual(self.admin.post("/api/ventas", json=cuerpo).status_code, 400)
+        with pos.app.app_context():
+            self.assertEqual(pos.Venta.query.count(), 0)
+            self.assertEqual(pos.MovimientoInventario.query.filter_by(tipo="Venta").count(), 0)
+
+    def test_stock_negativo_heredado_tambien_bloquea(self):
+        with pos.app.app_context():
+            db.session.get(pos.Producto, self.pid).stock = -2
+            db.session.commit()
+        self.assertEqual(self.vender(1).status_code, 400)
 
     def test_entrada_merma_y_ajuste(self):
         mov = lambda tipo, cant: self.admin.post("/inventario/producto", data={"producto": self.pid, "tipo": tipo, "cantidad": cant})

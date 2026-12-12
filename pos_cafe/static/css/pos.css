@@ -194,3 +194,4 @@ body.login{display:grid;place-items:center;padding:16px}.loginbox{width:100%;max
 
 .stk{position:absolute;left:8px;top:8px;padding:3px 9px;border-radius:99px;font-size:12px;font-weight:800}.stk.bajo{background:#fdecd9;color:#8a3a0a}.stk.agotado{background:#9b2c2c;color:#fff}
 #cs-campos[hidden]{display:none}
+.p.agot{opacity:.55}.p.agot .plus{background:var(--mut)}

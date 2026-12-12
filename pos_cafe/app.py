@@ -518,6 +518,21 @@ def mover_inventario(insumo, cantidad, tipo, nota="", venta_id=None):
                                         usuario_id=current_user.id if current_user.is_authenticated else None))
 
 
+def stock_insuficiente(items):
+    """Productos con stock controlado que no alcanzan para la orden (suma las líneas repetidas de un mismo producto).
+    Bloquea la fila en PostgreSQL hasta el commit, para que dos cajeros no vendan la última unidad a la vez."""
+    pedido = {}
+    for it in items:
+        pid = int(it.get("id") or 0)
+        pedido[pid] = pedido.get(pid, 0) + int(it.get("cantidad") or 0)
+    faltan = []
+    for pid, cant in pedido.items():
+        prod = db.session.get(Producto, pid, with_for_update=True)
+        if prod and prod.controla_stock and prod.stock < cant:
+            faltan.append(f"{prod.nombre}: " + ("agotado" if prod.stock <= 0 else f"solo quedan {prod.stock}"))
+    return faltan
+
+
 def mover_stock_producto(prod, cantidad, tipo, nota="", venta_id=None):
     """Suma (cantidad > 0) o resta (cantidad < 0) unidades del stock propio del producto y deja el movimiento."""
     prod.stock = (prod.stock or 0) + int(cantidad)
@@ -568,6 +583,10 @@ def crear_venta():
     if err:
         return jsonify(error=err), 400
     detalles, bruto = res
+    faltan = stock_insuficiente(items)
+    if faltan:
+        db.session.rollback()  # suelta el bloqueo de las filas
+        return jsonify(error="Sin stock suficiente · " + "; ".join(faltan) + "."), 400
     total = round(bruto * (1 - desc / 100))
     base = round(total / (1 + IVA))
     venta = Venta(usuario_id=current_user.id, caja_id=caja.id, tipo=tipo, metodo_pago=metodo, token=token,
@@ -604,7 +623,8 @@ def crear_venta():
     db.session.add(venta)
     try:
         db.session.flush()  # para tener venta.id (y que la base rechace un token repetido)
-        # La venta nunca se bloquea por inventario: si el stock queda negativo, se ve como alerta en Inventario
+        # Los insumos de la receta no bloquean la venta: si el stock queda negativo, se ve como alerta en Inventario.
+        # El stock propio de un producto sí la bloquea (se verificó arriba).
         for insumo, cant in consumo_de_venta(items).items():
             mover_inventario(insumo, -cant, "Venta", f"Ticket #{venta.id:04d}", venta.id)
         # Igual para el stock propio de los productos que lo controlan (suma las líneas repetidas de un mismo producto)
