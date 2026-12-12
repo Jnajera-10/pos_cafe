@@ -1,0 +1,210 @@
+/* ==========================================================================
+   b´coffe · Liquid Glass
+   Capa visual que se carga DESPUÉS de pos.css. Para quitarla basta con
+   borrar el <link> de glass.css (y glass.js) en base.html y login.html.
+
+   Idea: las barras (cabecera, módulos, buscador/categorías, "Orden actual",
+   totales) son cristal esmerilado. El contenido pasa POR DEBAJO al
+   desplazarse y se ve desenfocado a través del vidrio. Además:
+     · un reflejo sigue al dedo / mouse (glass.js)
+     · un brillo recorre las barras mientras se hace scroll
+     · los botones se "aplastan" con un rebote al tocarlos
+   ========================================================================== */
+
+/* ---------- Tokens (claro) ---------- */
+:root{
+  --g-tint:rgba(255,255,255,.46);
+  --g-tint-2:rgba(255,255,255,.72);
+  --g-dark:rgba(32,22,14,.66);
+  --g-edge:rgba(255,255,255,.85);
+  --g-edge-lo:rgba(255,255,255,.28);
+  --g-field:rgba(255,255,255,.58);
+  --g-line:rgba(120,70,20,.14);
+  --g-glow:rgba(255,255,255,.60);
+  --g-rim:inset 0 0 0 1px var(--g-edge-lo),inset 0 1.5px 0 var(--g-edge),inset 0 -1px 0 var(--g-edge-lo),inset 0 0 22px rgba(255,255,255,.12);
+  --g-shadow:0 14px 34px rgba(120,60,0,.15),0 2px 6px rgba(120,60,0,.08);
+  --g-shadow-sm:0 5px 16px rgba(120,60,0,.11);
+  --g-blur:blur(22px) saturate(180%);
+  --g-blur-lo:blur(12px) saturate(150%);
+  --amb1:rgba(255,122,0,.34);--amb2:rgba(255,198,125,.55);--amb3:rgba(90,150,230,.22);
+  --spring:cubic-bezier(.34,1.56,.64,1);
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --g-tint:rgba(46,40,35,.46);--g-tint-2:rgba(40,35,30,.74);--g-dark:rgba(0,0,0,.50);
+  --g-edge:rgba(255,255,255,.22);--g-edge-lo:rgba(255,255,255,.07);--g-field:rgba(0,0,0,.30);
+  --g-line:rgba(255,255,255,.10);--g-glow:rgba(255,190,120,.30);
+  --g-rim:inset 0 0 0 1px var(--g-edge-lo),inset 0 1.5px 0 var(--g-edge),inset 0 -1px 0 rgba(0,0,0,.35),inset 0 0 22px rgba(255,255,255,.04);
+  --g-shadow:0 14px 34px rgba(0,0,0,.50),0 2px 6px rgba(0,0,0,.30);--g-shadow-sm:0 5px 16px rgba(0,0,0,.38);
+  --amb1:rgba(255,122,0,.26);--amb2:rgba(255,150,60,.14);--amb3:rgba(58,120,194,.20)}}
+:root[data-theme="dark"]{
+  --g-tint:rgba(46,40,35,.46);--g-tint-2:rgba(40,35,30,.74);--g-dark:rgba(0,0,0,.50);
+  --g-edge:rgba(255,255,255,.22);--g-edge-lo:rgba(255,255,255,.07);--g-field:rgba(0,0,0,.30);
+  --g-line:rgba(255,255,255,.10);--g-glow:rgba(255,190,120,.30);
+  --g-rim:inset 0 0 0 1px var(--g-edge-lo),inset 0 1.5px 0 var(--g-edge),inset 0 -1px 0 rgba(0,0,0,.35),inset 0 0 22px rgba(255,255,255,.04);
+  --g-shadow:0 14px 34px rgba(0,0,0,.50),0 2px 6px rgba(0,0,0,.30);--g-shadow-sm:0 5px 16px rgba(0,0,0,.38);
+  --amb1:rgba(255,122,0,.26);--amb2:rgba(255,150,60,.14);--amb3:rgba(58,120,194,.20)}
+
+/* ---------- Fondo: manchas de color para que el vidrio tenga qué refractar ---------- */
+html{background:var(--bg)}
+body{background:transparent}
+body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
+  background:
+    radial-gradient(60vmax 60vmax at 6% -4%,var(--amb1),transparent 62%),
+    radial-gradient(52vmax 52vmax at 104% 18%,var(--amb2),transparent 62%),
+    radial-gradient(58vmax 58vmax at 38% 112%,var(--amb3),transparent 62%)}
+
+[hidden]{display:none!important}   /* algunas reglas de pos.css (display:flex) anulaban el atributo hidden */
+
+/* ---------- Táctil: sin retraso ni resaltado azul, sin seleccionar texto al tocar ---------- */
+button,a,.p,.fila{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.p,nav a,.acts button,.tabs button,.types button,.q button,.kbtn{-webkit-user-select:none;user-select:none}
+
+/* ---------- Superficies de cristal (las que reciben desenfoque) ---------- */
+header,nav,.menu-head,.aside-head,.aside-foot,.box,.toast,.ayuda-pwa,.sinpad th{
+  -webkit-backdrop-filter:var(--g-blur);backdrop-filter:var(--g-blur)}
+
+/* Cabecera */
+header{position:relative;z-index:6;margin:10px 12px 0;border-radius:22px;
+  background:linear-gradient(180deg,rgba(255,255,255,.16),rgba(255,255,255,0) 55%),var(--g-dark);
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.14),inset 0 1.5px 0 rgba(255,255,255,.34),var(--g-shadow)}
+.app{padding-top:12px}
+
+/* Módulos (barra lateral) */
+nav{align-self:flex-start;max-height:100%;overflow-y:auto;scrollbar-width:none;padding:8px;border-radius:24px;
+  background:var(--g-tint);box-shadow:var(--g-rim),var(--g-shadow)}
+nav::-webkit-scrollbar{display:none}
+nav a{position:relative;background:transparent;border-radius:16px;color:var(--ink)}
+nav a.on{background:var(--acc);color:var(--on-acc);
+  background-image:linear-gradient(180deg,rgba(255,255,255,.38),rgba(255,255,255,0) 60%);
+  box-shadow:inset 0 1.5px 0 rgba(255,255,255,.6),inset 0 -8px 14px rgba(0,0,0,.10),0 6px 16px rgba(255,122,0,.40)}
+nav .prox{background:transparent}
+
+/* ---------- Menú del POS: las barras flotan y el contenido pasa por debajo ---------- */
+.menu{position:relative;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;
+  background:var(--g-tint);border-radius:26px;box-shadow:var(--g-rim),var(--g-shadow)}
+.menu-head{position:sticky;top:0;z-index:5;flex:none;margin:0;border-radius:0 0 24px 24px;
+  background:linear-gradient(180deg,rgba(255,255,255,.22),rgba(255,255,255,0) 60%),var(--g-tint);
+  box-shadow:var(--g-rim),var(--g-shadow-sm);
+  transition:background-color .3s,box-shadow .3s}
+.menu.sc-top .menu-head{background:linear-gradient(180deg,rgba(255,255,255,.26),rgba(255,255,255,0) 60%),var(--g-tint-2);
+  box-shadow:var(--g-rim),var(--g-shadow)}
+.menu-head .bar{border-bottom:0;padding:12px 12px 8px}
+.menu-head .tabs{border-bottom:0;padding:0 8px 8px;scrollbar-width:none}
+.menu-head .tabs::-webkit-scrollbar{display:none}
+.tabs button{border-radius:99px;padding:9px 16px;margin:0 2px;transition:background-color .25s,color .25s,box-shadow .25s,transform .35s var(--spring)}
+.tabs button.on{color:var(--ink);background:var(--g-tint-2);
+  box-shadow:inset 0 1.5px 0 var(--g-edge),inset 0 0 0 1px var(--g-edge-lo),0 3px 10px rgba(120,60,0,.14)}
+.bar input,.in,.box input{background:var(--g-field);border:1px solid var(--g-edge-lo);border-radius:14px;
+  box-shadow:inset 0 1px 3px rgba(0,0,0,.07);transition:box-shadow .25s,border-color .25s}
+.bar input:focus,.in:focus,.box input:focus{outline:0;border-color:rgba(255,122,0,.65);
+  box-shadow:inset 0 1px 3px rgba(0,0,0,.07),0 0 0 4px rgba(255,122,0,.25)}
+.grid{flex:1 0 auto;overflow:visible;padding:16px 14px 18px;gap:14px}
+
+/* Tarjetas de producto: translúcidas, sin desenfoque propio (son muchas y pesaría) */
+.p{background:var(--g-tint-2);border:1px solid var(--g-edge-lo);border-radius:18px;
+  box-shadow:var(--g-rim),var(--g-shadow-sm);
+  transition:transform .35s var(--spring),box-shadow .3s}
+.p .plus{border-radius:10px;
+  background-image:linear-gradient(180deg,rgba(255,255,255,.4),rgba(255,255,255,0) 60%);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.6),0 3px 8px rgba(255,122,0,.35)}
+@media (hover:hover){.p:hover{transform:translateY(-3px);box-shadow:var(--g-rim),var(--g-shadow)}}
+.p:active{transform:scale(.95)}
+
+/* ---------- Orden actual: cabecera y totales de cristal, los ítems pasan por debajo ---------- */
+aside{position:relative;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;
+  background:var(--g-tint);border-radius:26px;box-shadow:var(--g-rim),var(--g-shadow)}
+.aside-head{position:sticky;top:0;z-index:5;flex:none;margin:0;border-radius:0 0 24px 24px;
+  background:linear-gradient(180deg,rgba(255,255,255,.22),rgba(255,255,255,0) 60%),var(--g-tint);
+  box-shadow:var(--g-rim),var(--g-shadow-sm);transition:background-color .3s,box-shadow .3s}
+aside.sc-top .aside-head{background:linear-gradient(180deg,rgba(255,255,255,.26),rgba(255,255,255,0) 60%),var(--g-tint-2);box-shadow:var(--g-rim),var(--g-shadow)}
+.aside-head .oh{border-bottom:0;padding:16px 18px 6px;gap:8px}.oh h2{white-space:nowrap;font-size:17px}.oh-d{gap:8px}.oh-d .mini{white-space:nowrap}
+.aside-head .types{padding:6px 18px 14px}
+.items{flex:1 0 auto;overflow:visible;padding:8px 18px}
+.aside-foot{position:sticky;bottom:0;z-index:5;flex:none;margin:0;border-radius:24px 24px 0 0;
+  background:linear-gradient(0deg,rgba(255,255,255,.16),rgba(255,255,255,0) 60%),var(--g-tint);
+  box-shadow:var(--g-rim),var(--g-shadow-sm);transition:background-color .3s,box-shadow .3s}
+aside.sc-more .aside-foot{background:linear-gradient(0deg,rgba(255,255,255,.2),rgba(255,255,255,0) 60%),var(--g-tint-2);box-shadow:var(--g-rim),var(--g-shadow)}
+.aside-foot .tot{border-top:0;padding:14px 16px 10px}
+.aside-foot .acts{padding:0 14px 14px}
+.types button,.q button,.qbox button,.methods button,.chips button,.mini,.no{
+  background:var(--g-field);box-shadow:inset 0 1px 0 var(--g-edge),inset 0 0 0 1px var(--g-edge-lo)}
+.types button.on,.methods button.on,.chips button.on{background:var(--acc2)}
+.mini.ok{background:var(--acc)}.mini.rojo{background:#fbe4e4}
+.meta-datos div{background:var(--g-field)}
+
+/* ---------- Botones: brillo de cristal + rebote al tocar ---------- */
+button,.btn,nav a,.pill,.inst{transition:transform .35s var(--spring),box-shadow .3s,background-color .25s,opacity .25s}
+button:active:not(:disabled),.btn:active,nav a:active{transform:scale(.94)}
+.acts button,.kbtn,.btn,.ok,.pill,.inst{
+  background-image:linear-gradient(180deg,rgba(255,255,255,.30),rgba(255,255,255,0) 55%);
+  box-shadow:inset 0 1.5px 0 rgba(255,255,255,.55),inset 0 -10px 18px rgba(0,0,0,.10),0 6px 16px rgba(0,0,0,.15)}
+.acts button,.kbtn,.btn,.ok{border-radius:16px}
+.btn.gris,.no{background-image:none}
+.pay{box-shadow:inset 0 1.5px 0 rgba(255,255,255,.6),inset 0 -12px 22px rgba(0,0,0,.10),0 10px 26px rgba(255,122,0,.45)}
+.pay:disabled,.ok:disabled,.kbtn:disabled{box-shadow:inset 0 1px 0 rgba(255,255,255,.3)}
+
+/* ---------- Ventanas (cobro, descuento, etc.): vidrio sobre el POS desenfocado ---------- */
+.modal{background:rgba(30,16,4,.28)}
+/* El desenfoque va en un hijo aparte: si estuviera en .modal, el vidrio de .box no vería el POS de atrás */
+.modal::before{content:"";position:absolute;inset:0;-webkit-backdrop-filter:blur(8px) saturate(130%);backdrop-filter:blur(8px) saturate(130%)}
+.box{position:relative;background:var(--g-tint-2);border-radius:28px;
+  box-shadow:var(--g-rim),0 30px 80px rgba(0,0,0,.30)}
+.modal.open .box,.loginbox{animation:gl-pop .45s var(--spring)}
+@keyframes gl-pop{from{opacity:0;transform:scale(.9) translateY(14px)}to{opacity:1;transform:none}}
+
+/* ---------- Páginas de administración ---------- */
+.card{background:var(--g-tint-2);border:1px solid var(--g-edge-lo);border-radius:24px;box-shadow:var(--g-rim),var(--g-shadow-sm)}
+.sinpad th{position:sticky;top:0;z-index:2;background:var(--g-tint-2);-webkit-backdrop-filter:var(--g-blur-lo);backdrop-filter:var(--g-blur-lo)}
+.fila:hover td{background:var(--g-field)}
+.ktk,.kn{background:var(--g-tint-2);box-shadow:var(--g-rim),var(--g-shadow-sm);border-radius:18px}
+.kn{border-radius:99px}
+.toast{background:var(--g-dark);box-shadow:inset 0 1px 0 rgba(255,255,255,.3),var(--g-shadow);border-radius:99px}
+.flash{border-radius:99px;box-shadow:inset 0 1.5px 0 rgba(255,255,255,.5),0 10px 26px rgba(0,0,0,.2)}
+.ayuda-pwa{background:var(--g-tint-2);box-shadow:var(--g-rim),var(--g-shadow)}
+
+/* ---------- Reflejo que sigue al dedo/mouse y brillo que recorre al hacer scroll ---------- */
+header::before,nav a::before,.menu-head::before,.aside-head::before,.aside-foot::before,
+.box::before,.card::before,.p::before,.acts button::before,.tabs button::before,.btn::before{
+  content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;opacity:0;
+  background:radial-gradient(170px circle at var(--mx,50%) var(--my,-30%),var(--g-glow),transparent 65%);
+  transition:opacity .3s}
+.card,.btn,.acts button,.tabs button{position:relative}
+.lit::before{opacity:1!important}
+.sinpad::before{display:none}
+.box::before{z-index:0}
+.menu-head,.aside-head,.aside-foot,header{overflow:hidden}
+.menu-head::after,.aside-head::after,.aside-foot::after{
+  content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;opacity:0;
+  background:linear-gradient(105deg,transparent calc(var(--sh,0%) - 14%),rgba(255,255,255,.34) var(--sh,0%),transparent calc(var(--sh,0%) + 14%));
+  transition:opacity .35s}
+.menu.scrolling .menu-head::after,aside.scrolling .aside-head::after,aside.scrolling .aside-foot::after{opacity:1}
+
+/* ---------- Pantallas táctiles: objetivos más grandes ---------- */
+@media (pointer:coarse){
+  .q button{width:38px;height:38px}.qbox button{width:46px;height:46px}
+  .mini{padding:9px 13px}.tabs button{padding:11px 18px}
+}
+
+/* ---------- Pantallas pequeñas ---------- */
+@media (max-width:900px){
+  header{margin:8px 8px 0}
+  nav{flex:none;align-self:stretch;max-height:none;overflow-x:auto;overflow-y:hidden;padding:6px 8px}
+  header{flex-wrap:wrap;gap:6px 12px}header b{white-space:nowrap}
+  .app{overflow-y:auto;overscroll-behavior:contain}
+  .menu{flex:none;height:min(62vh,560px)}.grid{max-height:none}
+  aside{flex:none;max-height:78vh}
+}
+
+/* ---------- Sin soporte / accesibilidad: vuelve a superficies sólidas ---------- */
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+  :root:root:root{--g-tint:var(--card);--g-tint-2:var(--card);--g-dark:var(--top);--g-blur:none;--g-blur-lo:none}
+  .modal::before{display:none}
+}
+@media (prefers-reduced-transparency:reduce){
+  :root:root:root{--g-tint:var(--card);--g-tint-2:var(--card);--g-dark:var(--top);--g-blur:none;--g-blur-lo:none}
+  .modal::before{display:none}
+}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important}
+  .menu-head::after,.aside-head::after,.aside-foot::after{display:none}
+}

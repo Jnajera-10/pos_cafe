@@ -6,6 +6,7 @@
   <title>{% block titulo %}b´coffe{% endblock %} · POS</title>
   <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/pos.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/glass.css') }}">
   <link rel="manifest" href="/manifest.webmanifest">
   <meta name="theme-color" content="#111111">
   <meta name="mobile-web-app-capable" content="yes">
@@ -58,6 +59,7 @@
   setTimeout(() => document.querySelectorAll(".flash").forEach(e => e.remove()), 4000);
 </script>
 <script src="{{ url_for('static', filename='js/pwa.js') }}" defer></script>
+<script src="{{ url_for('static', filename='js/glass.js') }}" defer></script>
 {% block scripts %}{% endblock %}
 </body>
 </html>

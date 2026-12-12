@@ -6,6 +6,7 @@
   <title>Iniciar sesión · b´coffe</title>
   <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/pos.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/glass.css') }}">
   <link rel="manifest" href="/manifest.webmanifest">
   <meta name="theme-color" content="#111111">
   <meta name="mobile-web-app-capable" content="yes">
@@ -31,5 +32,6 @@
     <button type="button" class="inst ancho" data-instalar hidden>⬇ Instalar app en este dispositivo</button>
   </form>
   <script src="{{ url_for('static', filename='js/pwa.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='js/glass.js') }}" defer></script>
 </body>
 </html>

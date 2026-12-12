@@ -11,15 +11,20 @@
   </section>
 {% else %}
   <section class="menu">
-    <div class="bar"><input id="q" placeholder="Buscar producto por nombre o código…" aria-label="Buscar producto"></div>
-    <div class="tabs" id="tabs"></div>
+    <div class="menu-head">
+      <div class="bar"><input id="q" placeholder="Buscar producto por nombre o código…" aria-label="Buscar producto"></div>
+      <div class="tabs" id="tabs"></div>
+    </div>
     <div class="grid" id="grid"><p class="empty">Cargando productos…</p></div>
   </section>
 
   <aside>
+    <div class="aside-head">
     <div class="oh"><h2>Orden actual</h2><div class="oh-d"><button class="mini" id="br">Suspendidos (<span id="ns">0</span>)</button><span id="tk"></span></div></div>
     <div class="types" id="types"><button class="on">Mesa</button><button>Para llevar</button><button>Domicilio</button></div>
+    </div>
     <div class="items" id="items"></div>
+    <div class="aside-foot">
     <div class="tot">
       <div class="row"><span>Base gravable</span><span id="sub">$0</span></div>
       <div class="row"><span>IVA (19%)</span><span id="iva">$0</span></div>
@@ -32,6 +37,7 @@
       <button class="su" id="bsu">Suspender</button>
       <button class="c" id="bc">Cancelar</button>
       <button class="pay" id="bp"><span id="pt">Pagar $0</span><small>Efectivo · Tarjeta · Nequi · Daviplata</small></button>
+    </div>
     </div>
   </aside>
 
