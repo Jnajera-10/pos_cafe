@@ -24,6 +24,9 @@ function agregar(id, variante = null, adds = [], cantidad = 1) {
   const igual = cart.find(l => l.id == id && l.variante == variante && l.adicionales.join() == adds.join());
   if (igual) igual.cantidad += cantidad;
   else cart.push({ id, variante, adicionales: adds, cantidad });
+  // La venta no se bloquea, pero el cajero se entera si pide más de lo que hay
+  const p = prod(id), pedido = cart.filter(l => l.id == id).reduce((t, l) => t + l.cantidad, 0);
+  if (p && p.stock != null && pedido > p.stock) toast(p.stock <= 0 ? p.nombre + " está agotado" : "De " + p.nombre + " solo quedan " + p.stock);
   render();
 }
 
@@ -53,6 +56,11 @@ function tabs() {
   const all = [{ slug: "all", nombre: "Todos" }, ...categorias];
   $("tabs").innerHTML = all.map(c => `<button class="${c.slug == cat ? "on" : ""}" data-k="${c.slug}">${esc(c.nombre)}</button>`).join("");
 }
+function etiquetaStock(p) {
+  if (p.stock == null) return "";
+  if (p.stock <= 0) return '<span class="stk agotado">Agotado</span>';
+  return p.stock <= p.stock_minimo ? `<span class="stk bajo">Quedan ${p.stock}</span>` : "";
+}
 function grid() {
   const s = $("q").value.toLowerCase();
   const lista = productos.filter(p => (cat == "all" || p.categoria == cat) &&
@@ -60,7 +68,7 @@ function grid() {
   $("grid").innerHTML = lista.map(p => `
     <button class="p" data-i="${p.id}" aria-label="Agregar ${esc(p.nombre)}">
       <div class="img">${p.imagen ? `<img src="${p.imagen}" alt="" loading="lazy">` : p.emoji}</div><div class="n">${esc(p.nombre)}</div>
-      <div class="pr">${p.variantes.length ? "desde " : ""}${f(p.precio)}</div><span class="plus">+</span>
+      <div class="pr">${p.variantes.length ? "desde " : ""}${f(p.precio)}</div><span class="plus">+</span>${etiquetaStock(p)}
     </button>`).join("") || '<p class="empty">Ningún producto coincide con la búsqueda.</p>';
 }
 

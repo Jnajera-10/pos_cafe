@@ -6,7 +6,7 @@
     <div class="cab"><h2>Productos</h2><a class="btn" href="{{ url_for('producto_form') }}">Nuevo producto</a></div>
     <p class="mut">El costo sale de la receta. El margen es lo que queda del precio sin IVA después del costo.</p>
     <div class="scroll"><table>
-      <tr><th></th><th>Producto</th><th>Categoría</th><th>Tamaños</th><th class="r">Precio</th><th class="r">Costo</th><th class="r">Margen</th><th>Estado</th><th></th></tr>
+      <tr><th></th><th>Producto</th><th>Categoría</th><th>Tamaños</th><th class="r">Precio</th><th class="r">Costo</th><th class="r">Margen</th><th class="r">Stock</th><th>Estado</th><th></th></tr>
       {% for p in lista %}
       {% set base = (p.precio / 1.19) %}
       <tr>
@@ -16,6 +16,7 @@
         <td class="r">{{ p.precio|cop }}</td>
         <td class="r">{% if p.receta %}{{ p.costo|cop }}{% else %}<span class="mut">Sin receta</span>{% endif %}</td>
         <td class="r">{% if p.receta %}{% set m = ((base - p.costo) / base * 100)|round|int %}<span class="{{ 'neg' if m < 30 else 'pos' }}">{{ m }}%</span>{% else %}—{% endif %}</td>
+        <td class="r">{% if p.controla_stock %}{% if p.stock <= 0 %}<span class="estado-chip e-canc">Agotado</span>{% elif p.stock_bajo %}<span class="estado-chip e-prep">{{ p.stock }} und</span>{% else %}<b>{{ p.stock }}</b> und{% endif %}{% else %}<span class="mut">—</span>{% endif %}</td>
         <td>{{ 'Activo' if p.activo else 'Oculto' }}</td>
         <td class="r"><a class="mini" href="{{ url_for('producto_form', pid=p.id) }}">Editar</a></td>
       </tr>

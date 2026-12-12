@@ -20,6 +20,37 @@
     </table></div>
   </div>
 
+  <div class="card ancho2">
+    <div class="cab"><h2>Stock de productos</h2>{% if not prods %}<span class="mut">Ninguno controlado todavía</span>{% elif bajos_prod %}<span class="estado-chip e-canc">{{ bajos_prod }} con stock bajo</span>{% else %}<span class="estado-chip e-listo">Todo con stock suficiente</span>{% endif %}</div>
+    {% if prods %}
+    <div class="scroll"><table>
+      <tr><th>Producto</th><th class="r">Stock</th><th class="r">Aviso en</th><th>Estado</th></tr>
+      {% for q in prods %}
+      <tr>
+        <td><b>{{ q.nombre }}</b>{% if not q.activo %}<small class="mut"> · oculto</small>{% endif %}</td>
+        <td class="r {{ 'neg' if q.stock_bajo }}">{{ q.stock }} und</td>
+        <td class="r mut">{{ q.stock_minimo }} und</td>
+        <td>{% if q.stock < 0 %}<span class="estado-chip e-canc">Negativo</span>{% elif q.stock == 0 %}<span class="estado-chip e-canc">Agotado</span>{% elif q.stock_bajo %}<span class="estado-chip e-prep">Bajo</span>{% else %}<span class="estado-chip e-listo">OK</span>{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </table></div>
+    {% else %}<p class="mut">Activa «Controlar el stock de este producto» al editarlo en Productos y aparecerá aquí.</p>{% endif %}
+  </div>
+
+  {% if prods %}
+  <form method="post" action="{{ url_for('movimiento_producto') }}" class="card">
+    <h2>Movimiento de un producto</h2>
+    <p class="mut">Entrada: llegaron unidades. Merma: se dañó o venció. Ajuste: escribe lo que contaste y el sistema corrige la diferencia.</p>
+    <label for="pp">Producto</label>
+    <select class="in" id="pp" name="producto" required>{% for q in prods %}<option value="{{ q.id }}">{{ q.nombre }}</option>{% endfor %}</select>
+    <label for="pt">Tipo</label>
+    <select class="in" id="pt" name="tipo">{% for t in tipos %}<option>{{ t }}</option>{% endfor %}</select>
+    <label for="pc">Unidades</label><input class="in" id="pc" name="cantidad" type="number" min="0" step="1" required>
+    <label for="pn">Nota</label><input class="in" id="pn" name="nota" placeholder="Ej: factura 123, venció…">
+    <button class="btn">Registrar</button>
+  </form>
+  {% endif %}
+
   <form method="post" action="{{ url_for('movimiento_inventario') }}" class="card">
     <h2>Registrar movimiento</h2>
     <p class="mut">Entrada: compras. Merma: lo que se dañó o se botó. Ajuste: escribe lo que contaste y el sistema corrige la diferencia.</p>
@@ -61,6 +92,20 @@
       {% else %}<tr><td colspan="7" class="mut">Sin movimientos todavía.</td></tr>{% endfor %}
     </table></div>
   </div>
+
+  {% if movs_prod %}
+  <div class="card ancho2">
+    <h2>Últimos movimientos de productos</h2>
+    <div class="scroll"><table>
+      <tr><th>Fecha</th><th>Producto</th><th>Tipo</th><th class="r">Unidades</th><th class="r">Queda</th><th>Nota</th><th>Usuario</th></tr>
+      {% for m in movs_prod %}
+      <tr><td>{{ m.fecha.strftime('%d/%m %I:%M %p') }}</td><td>{{ m.producto.nombre }}</td><td>{{ m.tipo }}</td>
+        <td class="r {{ 'neg' if m.cantidad < 0 else 'pos' }}">{{ '+' if m.cantidad > 0 }}{{ m.cantidad }}</td>
+        <td class="r">{{ m.stock_resultante }}</td><td class="mut">{{ m.nota or '' }}</td><td>{{ m.usuario.nombre if m.usuario else '' }}</td></tr>
+      {% endfor %}
+    </table></div>
+  </div>
+  {% endif %}
 </section>
 {% endblock %}
 {% block scripts %}

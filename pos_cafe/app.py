@@ -149,6 +149,14 @@ class Producto(db.Model):
     receta = db.relationship("RecetaItem", cascade="all, delete-orphan")
     imagen_v = db.Column(db.Integer)  # versión de la foto; vacío = sin foto
     imagen_obj = db.relationship("ProductoImagen", uselist=False, cascade="all, delete-orphan")
+    # Stock propio del producto (unidades). Solo cuenta si controla_stock está activo; es aparte del stock de insumos.
+    controla_stock = db.Column(db.Boolean, default=False, server_default=db.false(), nullable=False)
+    stock = db.Column(db.Integer, default=0, server_default="0", nullable=False)
+    stock_minimo = db.Column(db.Integer, default=0, server_default="0", nullable=False)
+
+    @property
+    def stock_bajo(self):
+        return bool(self.controla_stock) and self.stock <= self.stock_minimo
 
     @property
     def costo(self):
@@ -161,6 +169,8 @@ class Producto(db.Model):
         return {"id": self.id, "nombre": self.nombre, "precio": self.precio,
                 "emoji": self.emoji, "codigo": self.codigo or "", "categoria": self.categoria.slug,
                 "imagen": url_for("producto_imagen", pid=self.id, v=self.imagen_v) if self.imagen_v else None,
+                "stock": self.stock if self.controla_stock else None,  # None = no se controla
+                "stock_minimo": self.stock_minimo if self.controla_stock else None,
                 "variantes": [{"id": v.id, "nombre": v.nombre, "extra": v.extra} for v in self.variantes],
                 "adicionales": [a.id for a in self.adicionales_permitidos()]}
 
@@ -206,6 +216,22 @@ class MovimientoInventario(db.Model):
     tipo = db.Column(db.String(20))  # Entrada, Merma, Ajuste, Venta, Anulación
     cantidad = db.Column(db.Float)  # positivo suma, negativo resta
     stock_resultante = db.Column(db.Float)
+    nota = db.Column(db.String(150))
+    venta_id = db.Column(db.Integer, db.ForeignKey("ventas.id"))
+    usuario_id = db.Column(db.Integer, db.ForeignKey("usuarios.id"))
+    usuario = db.relationship("Usuario")
+    fecha = db.Column(db.DateTime, default=ahora_co)
+
+
+class MovimientoProducto(db.Model):
+    """Historial del stock propio de cada producto (entradas, mermas, ajustes, ventas y anulaciones)."""
+    __tablename__ = "movimientos_producto"
+    id = db.Column(db.Integer, primary_key=True)
+    producto_id = db.Column(db.Integer, db.ForeignKey("productos.id"), nullable=False)
+    producto = db.relationship("Producto")
+    tipo = db.Column(db.String(20))  # Entrada, Merma, Ajuste, Venta, Anulación
+    cantidad = db.Column(db.Integer)  # positivo suma, negativo resta
+    stock_resultante = db.Column(db.Integer)
     nota = db.Column(db.String(150))
     venta_id = db.Column(db.Integer, db.ForeignKey("ventas.id"))
     usuario_id = db.Column(db.Integer, db.ForeignKey("usuarios.id"))
@@ -408,6 +434,8 @@ def contexto():
     if not current_user.is_authenticated:
         return {"caja_actual": None, "insumos_bajos": 0}
     bajos = Insumo.query.filter(Insumo.activo.is_(True), Insumo.stock <= Insumo.stock_minimo).count()
+    bajos += Producto.query.filter(Producto.activo.is_(True), Producto.controla_stock.is_(True),
+                                   Producto.stock <= Producto.stock_minimo).count()
     return {"caja_actual": caja_actual(), "insumos_bajos": bajos}
 
 
@@ -488,6 +516,14 @@ def mover_inventario(insumo, cantidad, tipo, nota="", venta_id=None):
     db.session.add(MovimientoInventario(insumo_id=insumo.id, tipo=tipo, cantidad=round(cantidad, 3),
                                         stock_resultante=insumo.stock, nota=nota[:150], venta_id=venta_id,
                                         usuario_id=current_user.id if current_user.is_authenticated else None))
+
+
+def mover_stock_producto(prod, cantidad, tipo, nota="", venta_id=None):
+    """Suma (cantidad > 0) o resta (cantidad < 0) unidades del stock propio del producto y deja el movimiento."""
+    prod.stock = (prod.stock or 0) + int(cantidad)
+    db.session.add(MovimientoProducto(producto_id=prod.id, tipo=tipo, cantidad=int(cantidad),
+                                      stock_resultante=prod.stock, nota=nota[:150], venta_id=venta_id,
+                                      usuario_id=current_user.id if current_user.is_authenticated else None))
 
 
 def consumo_de_venta(items):
@@ -571,6 +607,14 @@ def crear_venta():
         # La venta nunca se bloquea por inventario: si el stock queda negativo, se ve como alerta en Inventario
         for insumo, cant in consumo_de_venta(items).items():
             mover_inventario(insumo, -cant, "Venta", f"Ticket #{venta.id:04d}", venta.id)
+        # Igual para el stock propio de los productos que lo controlan (suma las líneas repetidas de un mismo producto)
+        vendidas = {}
+        for d in venta.detalles:
+            vendidas[d.producto_id] = vendidas.get(d.producto_id, 0) + d.cantidad
+        for pid, cant in vendidas.items():
+            prod = db.session.get(Producto, pid)
+            if prod and prod.controla_stock:
+                mover_stock_producto(prod, -cant, "Venta", f"Ticket #{venta.id:04d}", venta.id)
         db.session.commit()
     except IntegrityError:
         db.session.rollback()
@@ -646,6 +690,8 @@ def cambiar_estado_pedido(vid):
         # Devuelve al inventario lo que se descontó con la venta
         for m in MovimientoInventario.query.filter_by(venta_id=v.id, tipo="Venta").all():
             mover_inventario(m.insumo, -m.cantidad, "Anulación", f"Ticket #{v.id:04d}", v.id)
+        for m in MovimientoProducto.query.filter_by(venta_id=v.id, tipo="Venta").all():
+            mover_stock_producto(m.producto, -m.cantidad, "Anulación", f"Ticket #{v.id:04d}", v.id)
     elif SIGUIENTE.get(v.estado) != nuevo:
         return jsonify(error=f"El pedido está en «{v.estado}» y no puede pasar a «{nuevo}»."), 409
     campo = {"En preparación": "preparando_en", "Listo": "listo_en", "Entregado": "entregado_en"}.get(nuevo)
@@ -754,6 +800,8 @@ def api_dashboard():
 
     # Stock bajo: es el estado actual del inventario, no depende del día elegido
     bajos = Insumo.query.filter(Insumo.activo.is_(True), Insumo.stock <= Insumo.stock_minimo).all()
+    bajos += Producto.query.filter(Producto.activo.is_(True), Producto.controla_stock.is_(True),
+                                   Producto.stock <= Producto.stock_minimo).all()
     bajos.sort(key=lambda i: (i.stock / i.stock_minimo) if i.stock_minimo else i.stock)
 
     return jsonify(
@@ -764,7 +812,7 @@ def api_dashboard():
         mas_vendidos=[{"nombre": n, "unidades": int(u)} for _, n, u in filas],
         stock_bajo={"cantidad": len(bajos),
                     "items": [{"nombre": i.nombre, "stock": round(i.stock, 1), "minimo": i.stock_minimo,
-                               "unidad": i.unidad} for i in bajos[:8]]})
+                               "unidad": getattr(i, "unidad", "und")} for i in bajos[:8]]})
 
 
 # ======================= CAJA =======================
@@ -912,6 +960,11 @@ def producto_form(pid=None):
         p.nombre, p.precio, p.categoria = f["nombre"].strip()[:100], precio, cat
         p.emoji, p.codigo = (f.get("emoji") or "☕").strip()[:10], f.get("codigo", "").strip()[:40] or None
         p.activo = f.get("activo") == "on"
+        minimo = numero(f.get("stock_minimo"))
+        nuevo_stock = numero(f.get("stock"))
+        if minimo is None or nuevo_stock is None or minimo < 0 or nuevo_stock < 0:
+            flash("El stock y el mínimo del producto deben ser números de cero en adelante.", "error")
+            return render_template("producto_form.html", activo="productos", p=p, categorias=cats, insumos=insumos)
         if datos_img:
             if p.imagen_obj:
                 p.imagen_obj.datos = datos_img
@@ -931,7 +984,18 @@ def producto_form(pid=None):
             cant = numero(c)
             if iid and cant and cant > 0:
                 p.receta.append(RecetaItem(insumo_id=int(iid), cantidad=cant))
+        controla = f.get("controla_stock") == "on"
+        era_nuevo = p.id is None
+        p.controla_stock, p.stock_minimo = controla, int(minimo)
+        if era_nuevo:
+            p.stock = 0
         db.session.add(p)
+        db.session.flush()
+        if controla:  # el número que escribió es el conteo real: la diferencia queda como movimiento
+            conteo = int(nuevo_stock)
+            if conteo != (p.stock or 0):
+                mover_stock_producto(p, conteo - (p.stock or 0), "Entrada" if era_nuevo else "Ajuste",
+                                     "Stock inicial" if era_nuevo else f"Conteo al editar el producto: {conteo}")
         db.session.commit()
         flash(f"Producto {p.nombre} guardado.", "ok")
         return redirect(url_for("productos"))
@@ -984,8 +1048,33 @@ def guardar_adicional():
 def inventario():
     insumos = Insumo.query.filter_by(activo=True).order_by(Insumo.nombre).all()
     movs = MovimientoInventario.query.order_by(MovimientoInventario.fecha.desc()).limit(60).all()
+    prods = Producto.query.filter_by(controla_stock=True).order_by(Producto.nombre).all()
+    movs_prod = MovimientoProducto.query.order_by(MovimientoProducto.fecha.desc()).limit(60).all()
     return render_template("inventario.html", activo="inventario", insumos=insumos, movs=movs,
+                           prods=prods, movs_prod=movs_prod, bajos_prod=sum(1 for q in prods if q.activo and q.stock_bajo),
                            unidades=UNIDADES, tipos=TIPOS_INV, bajos=sum(1 for i in insumos if i.bajo))
+
+
+@app.post("/inventario/producto")
+@login_required
+def movimiento_producto():
+    f = request.form
+    q = db.session.get(Producto, int(f.get("producto") or 0))
+    tipo, cant = f.get("tipo"), numero(f.get("cantidad"))
+    if not q or not q.controla_stock or tipo not in TIPOS_INV or cant is None or cant != int(cant) \
+            or (tipo != "Ajuste" and cant <= 0) or (tipo == "Ajuste" and cant < 0):
+        flash("Revisa el producto, el tipo y la cantidad (en unidades enteras).", "error")
+        return redirect(url_for("inventario"))
+    cant, nota = int(cant), f.get("nota", "").strip()
+    if tipo == "Entrada":
+        mover_stock_producto(q, cant, tipo, nota or "Compra")
+    elif tipo == "Merma":
+        mover_stock_producto(q, -cant, tipo, nota or "Dañado o vencido")
+    else:  # Ajuste: la cantidad es el conteo físico real
+        mover_stock_producto(q, cant - q.stock, tipo, nota or f"Conteo físico: {cant}")
+    db.session.commit()
+    flash(f"{tipo} de {q.nombre} registrada. Stock actual: {q.stock} und.", "ok")
+    return redirect(url_for("inventario"))
 
 
 @app.post("/inventario/insumo")
@@ -1405,7 +1494,7 @@ def tiene_actividad(uid):
     consultas = [Venta.query.filter(db.or_(Venta.usuario_id == uid, Venta.cancelado_por_id == uid)),
                  CajaSesion.query.filter(db.or_(CajaSesion.abierta_por_id == uid, CajaSesion.cerrada_por_id == uid)),
                  MovimientoCaja.query.filter_by(usuario_id=uid), MovimientoInventario.query.filter_by(usuario_id=uid),
-                 PedidoSuspendido.query.filter_by(usuario_id=uid), Objetivo.query.filter_by(creado_por_id=uid),
+                 MovimientoProducto.query.filter_by(usuario_id=uid), PedidoSuspendido.query.filter_by(usuario_id=uid), Objetivo.query.filter_by(creado_por_id=uid),
                  ObjetivoHistorial.query.filter_by(usuario_id=uid)]
     return any(q.first() is not None for q in consultas)
 
