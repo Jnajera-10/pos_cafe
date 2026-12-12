@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Sin conexión · b´coffe</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/pos.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/glass.css') }}">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <meta name="theme-color" content="#111111">
+  <link rel="icon" type="image/png" sizes="32x32" href="{{ url_for('static', filename='icons/favicon-32.png') }}">
+  <link rel="apple-touch-icon" href="{{ url_for('static', filename='icons/apple-touch-icon.png') }}">
+</head>
+<body class="login">
+  <main class="card loginbox centro" style="text-align:center;margin-top:0">
+    <div class="logo grande" style="margin:0 auto">☕</div>
+    <h1>Sin conexión</h1>
+    <p class="mut">No hay internet en este momento. Las ventas, la caja y los pedidos necesitan conexión, así que por ahora no se pueden registrar.</p>
+    <p class="mut">Revisa el Wi-Fi o los datos del equipo; cuando vuelva la señal, toca el botón.</p>
+    <a class="btn ancho" href="/">Reintentar</a>
+  </main>
+  <script>
+    // Cuando vuelve el internet, entra solo a la app
+    addEventListener("online", () => { location.href = "/"; });
+  </script>
+</body>
+</html>
