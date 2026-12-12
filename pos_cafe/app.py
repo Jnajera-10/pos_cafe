@@ -440,6 +440,42 @@ def contexto():
 
 
 # ======================= AUTENTICACIÓN =======================
+# ======================= APP INSTALABLE (PWA) =======================
+@app.get("/manifest.webmanifest")
+def manifest():
+    """Datos para instalar b´coffe en el celular, la tablet o el computador sin pasar por una tienda de apps."""
+    icono = lambda f, tam, uso: {"src": url_for("static", filename="icons/" + f), "sizes": tam, "type": "image/png", "purpose": uso}
+    datos = {
+        "id": "/", "name": "b´coffe", "short_name": "b´coffe", "lang": "es-CO",
+        "description": "Punto de venta para cafetería: ventas, cocina, caja e inventario.",
+        "start_url": "/", "scope": "/", "display": "standalone", "orientation": "any",
+        "background_color": "#111111", "theme_color": "#111111", "categories": ["business", "productivity"],
+        "icons": [icono("icon-192.png", "192x192", "any"), icono("icon-512.png", "512x512", "any"),
+                  icono("icon-maskable-512.png", "512x512", "maskable")],
+        "shortcuts": [{"name": "Caja", "url": "/caja"}, {"name": "Cocina", "url": "/cocina"},
+                      {"name": "Pedidos", "url": "/pedidos"}],
+    }
+    r = Response(json.dumps(datos, ensure_ascii=False), mimetype="application/manifest+json")
+    r.headers["Cache-Control"] = "no-cache"
+    return r
+
+
+@app.get("/sw.js")
+def service_worker():
+    """Se sirve desde la raíz para que controle toda la app, y sin caché para que las actualizaciones lleguen."""
+    ruta = os.path.join(app.static_folder, "sw.js")
+    with open(ruta, encoding="utf-8") as f:
+        r = Response(f.read(), mimetype="text/javascript")
+    r.headers["Cache-Control"] = "no-cache"
+    r.headers["Service-Worker-Allowed"] = "/"
+    return r
+
+
+@app.get("/offline")
+def sin_conexion():
+    return render_template("offline.html")
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if current_user.is_authenticated:

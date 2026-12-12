@@ -195,3 +195,7 @@ body.login{display:grid;place-items:center;padding:16px}.loginbox{width:100%;max
 .stk{position:absolute;left:8px;top:8px;padding:3px 9px;border-radius:99px;font-size:12px;font-weight:800}.stk.bajo{background:#fdecd9;color:#8a3a0a}.stk.agotado{background:#9b2c2c;color:#fff}
 #cs-campos[hidden]{display:none}
 .p.agot{opacity:.55}.p.agot .plus{background:var(--mut)}
+.inst{background:var(--acc);color:var(--on-acc);padding:6px 12px;border-radius:99px;font-size:13px;font-weight:800;white-space:nowrap}.inst[hidden]{display:none}
+.loginbox .inst{display:block;width:100%;margin-top:10px;padding:11px;border-radius:10px;font-size:14px;background:var(--bg);color:var(--ink);border:1px solid var(--line)}
+.sin-red{position:sticky;top:0;z-index:50;background:#9b2c2c;color:#fff;text-align:center;padding:8px 12px;font-size:14px;font-weight:700}.sin-red[hidden]{display:none}
+.ayuda-pwa{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom,0px));z-index:60;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:14px;padding:14px 16px;box-shadow:0 8px 30px #0006;max-width:420px;margin:0 auto}.ayuda-pwa p{margin:6px 0 10px;color:var(--mut)}.ayuda-pwa button{background:var(--acc);color:var(--on-acc);font-weight:800;padding:8px 16px}
