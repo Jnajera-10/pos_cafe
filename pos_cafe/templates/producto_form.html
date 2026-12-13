@@ -22,7 +22,7 @@
         {% if p.imagen_v %}<label class="chk"><input type="checkbox" name="quitar_imagen"> Quitar la foto actual</label>{% endif %}
       </div>
     </div>
-    <label class="chk"><input type="checkbox" name="activo" {{ 'checked' if p.activo }}> Visible en el punto de venta</label>
+    <label class="chk"><input type="checkbox" name="activo" {{ 'checked' if p.activo or (p.id and not p.precio) }}> Visible en el punto de venta</label>
   </div>
 
   <div class="card ancho2">

@@ -28,7 +28,7 @@
       <tr><th>Producto</th><th class="r">Stock</th><th class="r">Aviso en</th><th>Estado</th></tr>
       {% for q in prods %}
       <tr>
-        <td><b>{{ q.nombre }}</b>{% if not q.activo %}<small class="mut"> · oculto</small>{% endif %}</td>
+        <td><b>{{ q.nombre }}</b>{% if not q.activo %}<small class="mut"> · oculto en la venta</small>{% endif %}</td>
         <td class="r {{ 'neg' if q.stock <= q.minimo }}">{{ q.stock }} und</td>
         <td class="r mut">{{ q.minimo }} und</td>
         <td>{% if q.stock < 0 %}<span class="estado-chip e-canc">Negativo</span>{% elif q.stock == 0 %}<span class="estado-chip e-canc">Agotado</span>{% elif q.stock <= q.minimo %}<span class="estado-chip e-prep">Bajo</span>{% else %}<span class="estado-chip e-listo">OK</span>{% endif %}</td>
