@@ -37,6 +37,7 @@
     <a title="Usuarios" href="{{ url_for('usuarios') }}" class="{{ 'on' if activo == 'usuarios' }}">👥</a>
     {% endif %}
     {% if current_user.es_admin %}
+    {% if current_user.es_admin %}<a title="Auditoría" href="{{ url_for('auditoria') }}" class="{{ 'on' if activo == 'auditoria' }}">🛡️</a>{% endif %}
     <a title="Equipo y rendimiento" href="{{ url_for('equipo') }}" class="{{ 'on' if activo == 'equipo' }}">🏆</a>
     <a title="Objetivos de ventas" href="{{ url_for('objetivos') }}" class="{{ 'on' if activo == 'objetivos' }}">🎯</a>
     {% else %}

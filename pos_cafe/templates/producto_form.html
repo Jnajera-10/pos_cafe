@@ -25,21 +25,23 @@
     <label class="chk"><input type="checkbox" name="activo" {{ 'checked' if p.activo }}> Visible en el punto de venta</label>
   </div>
 
-  <div class="card">
-    <h2>Tamaños</h2>
-    <p class="mut">Déjalo vacío si el producto tiene un solo tamaño. El factor multiplica la receta: un Grande con 1,5 gasta 50 % más.</p>
+  <div class="card ancho2">
+    <h2>Sabores, tamaños o presentaciones</h2>
+    <p class="mut">Para registrar varios en un solo producto (Gatorade: Tropical, Menta…). Al vender se pregunta cuál. Si controlas el stock (más abajo), cada uno se cuenta por separado. Déjalo vacío si solo hay uno; para quitar uno, borra su nombre.</p>
+    <label for="op">¿Qué elige el cajero?</label>
+    <select class="in" id="op" name="opcion">{% for o in ['Sabor', 'Tamaño', 'Presentación'] %}<option {{ 'selected' if (p.opcion or 'Sabor') == o }}>{{ o }}</option>{% endfor %}</select>
     <div id="vars">
-      <div class="fila3 cabf"><span>Nombre</span><span>Suma al precio</span><span>Factor receta</span></div>
-      {% for v in p.variantes %}<div class="fila3"><input class="in" name="var_nombre" value="{{ v.nombre }}"><input class="in" name="var_extra" type="number" min="0" step="100" value="{{ v.extra }}"><input class="in" name="var_factor" type="number" min="0.1" step="0.1" value="{{ v.factor or 1 }}"></div>{% endfor %}
+      {% for v in p.variantes %}<div class="fila-op"><input type="hidden" name="var_id" value="{{ v.id }}"><label>Nombre<input class="in" name="var_nombre" value="{{ v.nombre }}" placeholder="Ej: Tropical"></label><label>Suma al precio<input class="in" name="var_extra" type="number" min="0" step="100" value="{{ v.extra }}"></label><label class="solo-receta">Factor receta<input class="in" name="var_factor" type="number" min="0.1" step="0.1" value="{{ v.factor or 1 }}"></label><label class="solo-stock">Unidades<input class="in" name="var_stock" type="number" min="0" step="1" value="{{ v.stock }}"></label><label class="solo-stock">Avisar en<input class="in" name="var_minimo" type="number" min="0" step="1" value="{{ v.stock_minimo }}"></label></div>{% endfor %}
     </div>
-    <button type="button" class="mini" id="addv">+ Agregar tamaño</button>
+    <button type="button" class="mini" id="addv">+ Agregar opción</button>
   </div>
 
   <div class="card">
     <h2>Receta</h2>
-    <p class="mut">Lo que gasta una unidad. Se descuenta del inventario en cada venta.</p>
+    <p class="mut">Lo que gasta una unidad (tamaño base). Se descuenta del inventario en cada venta y, si algo no alcanza, el sistema no deja venderla. Todo producto debería tener receta: si se compra hecho (una empanada, una botella), crea su insumo en Inventario y ponlo aquí con cantidad 1. El empaque (vaso, tapa, bolsa) márcalo «Solo para llevar»: se gasta únicamente en pedidos para llevar o domicilio y no crece con el tamaño.</p>
     <div id="rec">
-      {% for r in p.receta %}<div class="fila2"><select class="in" name="rec_insumo">{% for i in insumos %}<option value="{{ i.id }}" {{ 'selected' if i.id == r.insumo_id }}>{{ i.nombre }} ({{ i.unidad }})</option>{% endfor %}</select><input class="in" name="rec_cantidad" type="number" min="0" step="any" value="{{ r.cantidad|round(2) }}"></div>{% endfor %}
+      <div class="fila3 cabf"><span>Insumo</span><span>Cantidad</span><span>Se gasta</span></div>
+      {% for r in p.receta %}<div class="fila3"><select class="in" name="rec_insumo">{% for i in insumos %}<option value="{{ i.id }}" {{ 'selected' if i.id == r.insumo_id }}>{{ i.nombre }} ({{ i.unidad }})</option>{% endfor %}</select><input class="in" name="rec_cantidad" type="number" min="0" step="any" value="{{ r.cantidad|round(2) }}"><select class="in" name="rec_modo"><option value="">Siempre</option><option value="llevar" {{ 'selected' if r.solo_llevar }}>Solo para llevar</option></select></div>{% endfor %}
     </div>
     <button type="button" class="mini" id="addr">+ Agregar insumo</button>
     {% if p.receta %}<p class="mut mt">Costo actual: <b>{{ p.costo|cop }}</b></p>{% endif %}
@@ -47,7 +49,8 @@
 
   <div class="card">
     <h2>Stock del producto</h2>
-    <p class="mut">Para lo que se vende tal cual (una torta, un empaque, una botella). Cada venta descuenta unidades, el cajero ve cuántas quedan y no se puede vender más de lo que hay. Si el producto ya gasta un insumo en la receta, no hace falta activarlo.</p>
+    <p class="mut" id="por-opcion" hidden>Escribe las unidades de cada uno en la lista de arriba.</p>
+    <p class="mut">Alternativa a la receta para algo que se vende tal cual y no quieres llevar como insumo. Un producto usa receta o stock propio, no los dos: con receta el inventario ya se controla por los insumos.</p>
     <label class="chk"><input type="checkbox" name="controla_stock" id="cs" {{ 'checked' if p.controla_stock }}> Controlar el stock de este producto</label>
     <div class="dos" id="cs-campos">
       <div><label for="st">{{ 'Unidades que hay ahora (conteo real)' if p.id else 'Unidades iniciales' }}</label><input class="in" id="st" name="stock" type="number" min="0" step="1" value="{{ p.stock or 0 }}"></div>
@@ -56,18 +59,25 @@
   </div>
 
   <div class="card ancho2 acciones">
-    <a class="btn gris" href="{{ url_for('productos') }}">Volver</a>
+    <a class="btn gris" href="{{ url_for('productos' if current_user.es_admin else 'inventario') }}">Volver</a>
     <button class="btn">Guardar producto</button>
   </div>
 </form>
-<template id="tv"><div class="fila3"><input class="in" name="var_nombre" placeholder="Ej: Grande"><input class="in" name="var_extra" type="number" min="0" step="100" value="0"><input class="in" name="var_factor" type="number" min="0.1" step="0.1" value="1"></div></template>
-<template id="tr"><div class="fila2"><select class="in" name="rec_insumo"><option value="">Elige un insumo</option>{% for i in insumos %}<option value="{{ i.id }}">{{ i.nombre }} ({{ i.unidad }})</option>{% endfor %}</select><input class="in" name="rec_cantidad" type="number" min="0" step="any" placeholder="Cantidad"></div></template>
+<template id="tv"><div class="fila-op"><input type="hidden" name="var_id" value=""><label>Nombre<input class="in" name="var_nombre" value="" placeholder="Ej: Tropical"></label><label>Suma al precio<input class="in" name="var_extra" type="number" min="0" step="100" value="0"></label><label class="solo-receta">Factor receta<input class="in" name="var_factor" type="number" min="0.1" step="0.1" value="1"></label><label class="solo-stock">Unidades<input class="in" name="var_stock" type="number" min="0" step="1" value="0"></label><label class="solo-stock">Avisar en<input class="in" name="var_minimo" type="number" min="0" step="1" value="0"></label></div></template>
+<template id="tr"><div class="fila3"><select class="in" name="rec_insumo"><option value="">Elige un insumo</option>{% for i in insumos %}<option value="{{ i.id }}">{{ i.nombre }} ({{ i.unidad }})</option>{% endfor %}</select><input class="in" name="rec_cantidad" type="number" min="0" step="any" placeholder="Cantidad"><select class="in" name="rec_modo"><option value="">Siempre</option><option value="llevar">Solo para llevar</option></select></div></template>
 {% endblock %}
 {% block scripts %}
 <script>
   const add = (tpl, box) => document.getElementById(box).append(document.getElementById(tpl).content.cloneNode(true));
-  addv.onclick = () => add("tv", "vars");
-  const campos = () => document.getElementById("cs-campos").hidden = !cs.checked;
+  const campos = () => {
+    const hay = [...document.querySelectorAll("#vars [name=var_nombre]")].some(i => i.value.trim());
+    document.getElementById("cs-campos").hidden = !cs.checked || hay;
+    document.getElementById("por-opcion").hidden = !cs.checked || !hay;
+    document.querySelectorAll("#vars .solo-stock").forEach(e => e.hidden = !cs.checked);
+    document.querySelectorAll("#vars .solo-receta").forEach(e => e.hidden = cs.checked);
+  };
+  addv.onclick = () => { add("tv", "vars"); campos(); };
+  document.getElementById("vars").oninput = campos;
   cs.onchange = campos; campos();
   addr.onclick = () => add("tr", "rec");
   im.onchange = () => {

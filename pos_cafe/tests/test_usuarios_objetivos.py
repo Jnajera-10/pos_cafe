@@ -15,7 +15,10 @@ os.environ.pop("RENDER", None)
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import app as pos  # noqa: E402  (la base se prepara al importar)
+import datos  # noqa: E402
 
+
+datos.cargar(pos)
 db = pos.db
 
 
@@ -46,6 +49,7 @@ class Base(unittest.TestCase):
             for m in (pos.ObjetivoHistorial, pos.Objetivo, pos.PagoVenta, pos.VentaDetalle, pos.MovimientoInventario,
                       pos.Venta, pos.MovimientoCaja, pos.CajaSesion):
                 m.query.delete()
+            pos.Insumo.query.update({"stock": 1_000_000})  # estas pruebas venden mucho: que el inventario no las frene
             for u in pos.Usuario.query.all():
                 u.activo = True
                 if u.usuario == "admin2":
@@ -178,7 +182,7 @@ class TestVentaYVendedor(Base):
         self.assertTrue(r2.get_json()["repetida"])
         with pos.app.app_context():
             self.assertEqual(pos.Venta.query.count(), 1)
-            receta = len(db.session.get(pos.Producto, self.producto.id).receta)
+            receta = len([r for r in db.session.get(pos.Producto, self.producto.id).receta if not r.solo_llevar])  # tipo Mesa: sin empaque
             self.assertEqual(pos.MovimientoInventario.query.count() - antes, receta)
         self.assertEqual(self.carlos.get("/api/mi/rendimiento").get_json()["periodos"]["dia"]["total"], self.precio)
 

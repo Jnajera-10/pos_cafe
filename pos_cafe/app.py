@@ -4,10 +4,12 @@ import json
 import math
 from datetime import datetime, timedelta, timezone
 from functools import wraps
+from types import SimpleNamespace
 from flask import Flask, render_template, jsonify, request, redirect, url_for, flash, abort, Response
 from flask_sqlalchemy import SQLAlchemy
 from flask_migrate import Migrate, upgrade as migrar, stamp
-from sqlalchemy import inspect
+from sqlalchemy import inspect, text
+from alembic.script import ScriptDirectory
 from sqlalchemy.orm import selectinload
 from sqlalchemy.exc import IntegrityError
 from flask_login import LoginManager, UserMixin, login_user, logout_user, login_required, current_user
@@ -50,13 +52,18 @@ login_manager.login_message = "Inicia sesión para continuar."
 IVA = 0.19
 METODOS = ["Efectivo", "Tarjeta", "Nequi", "Daviplata", "Transferencia", "Pago mixto"]
 TIPOS = ["Mesa", "Para llevar", "Domicilio"]
+LLEVAR = ("Para llevar", "Domicilio")  # en estos pedidos también se gasta el empaque (vaso, tapa, bolsa)
+# True: no se vende lo que no alcanza en el inventario (cada insumo de la receta debe cubrir la orden).
+# Ponlo en False si prefieres que la venta pase y el stock quede negativo como alerta en Inventario.
+BLOQUEAR_SIN_INSUMOS = True
 ROL_ADMIN, ROL_RECEPCIONISTA = "Administrador", "Recepcionista"
 ROLES = [ROL_ADMIN, ROL_RECEPCIONISTA]
 # Qué puede hacer cada rol. El control real está en los decoradores y en las consultas; esto es lo que se muestra en Usuarios.
 PERMISOS = {
     ROL_ADMIN: ["Acceso completo al sistema", "Gestiona usuarios, roles y objetivos de venta",
-                "Ve las ventas y estadísticas de todo el equipo", "Anula pedidos, administra productos e inventario"],
-    ROL_RECEPCIONISTA: ["Vende en el punto de venta, caja, pedidos, cocina e inventario",
+                "Ve las ventas y estadísticas de todo el equipo", "Anula pedidos y administra productos e inventario",
+                "Consulta la auditoría: quién hizo qué y cuándo (solo administradores)"],
+    ROL_RECEPCIONISTA: ["Vende en el punto de venta, caja, pedidos, cocina e inventario", "Registra productos nuevos con su precio",
                         "Ve solo sus propias ventas, estadísticas e historial", "Consulta su objetivo y su avance",
                         "No ve ventas ni datos de otros empleados"],
 }
@@ -66,6 +73,7 @@ TIPOS_MOV = ["Ingreso", "Egreso", "Retiro"]
 ESTADOS = ["Pendiente", "En preparación", "Listo", "Entregado", "Cancelado"]
 SIGUIENTE = {"Pendiente": "En preparación", "En preparación": "Listo", "Listo": "Entregado"}
 UNIDADES = ["g", "ml", "und"]
+OPCIONES = ["Sabor", "Tamaño", "Presentación"]  # lo que se elige al vender un producto con varias opciones
 TIPOS_INV = ["Entrada", "Merma", "Ajuste"]  # los manuales; "Venta" y "Anulación" son automáticos
 MIN_ATRASO = 15  # minutos para marcar un pedido como atrasado en cocina
 METODOS_SIMPLES = [m for m in METODOS if m != "Pago mixto"]
@@ -121,7 +129,10 @@ class Adicional(db.Model):
     activo = db.Column(db.Boolean, default=True)
     insumo_id = db.Column(db.Integer, db.ForeignKey("insumos.id"))  # lo que gasta del inventario
     insumo_cantidad = db.Column(db.Float, default=0)
-    insumo = db.relationship("Insumo")
+    # Si reemplaza a un insumo de la receta (leche de almendras por leche entera), se descuenta ese insumo y no los dos
+    reemplaza_id = db.Column(db.Integer, db.ForeignKey("insumos.id"))
+    insumo = db.relationship("Insumo", foreign_keys=[insumo_id])
+    reemplaza = db.relationship("Insumo", foreign_keys=[reemplaza_id])
 
 
 class Variante(db.Model):
@@ -133,6 +144,9 @@ class Variante(db.Model):
     extra = db.Column(db.Integer, default=0)
     factor = db.Column(db.Float, default=1, server_default="1")  # multiplica la receta: Grande = 1.5
     orden = db.Column(db.Integer, default=0)
+    # Stock propio de cada sabor o tamaño. Solo cuenta si el producto controla stock.
+    stock = db.Column(db.Integer, default=0, server_default="0", nullable=False)
+    stock_minimo = db.Column(db.Integer, default=0, server_default="0", nullable=False)
 
 
 class Producto(db.Model):
@@ -154,13 +168,33 @@ class Producto(db.Model):
     stock = db.Column(db.Integer, default=0, server_default="0", nullable=False)
     stock_minimo = db.Column(db.Integer, default=0, server_default="0", nullable=False)
 
+    opcion = db.Column(db.String(20), default="Tamaño", server_default="Tamaño", nullable=False)  # qué elige el cajero
+
+    def existencias(self):
+        """Lo que se cuenta por separado: cada sabor o tamaño, o el producto si no tiene.
+        Lista de (variante o None, nombre, stock, mínimo). Vacía si no controla stock."""
+        if not self.controla_stock:
+            return []
+        if self.variantes:
+            return [(v, f"{self.nombre} · {v.nombre}", v.stock or 0, v.stock_minimo or 0) for v in self.variantes]
+        return [(None, self.nombre, self.stock or 0, self.stock_minimo or 0)]
+
     @property
     def stock_bajo(self):
-        return bool(self.controla_stock) and self.stock <= self.stock_minimo
+        return any(stock <= minimo for _, _, stock, minimo in self.existencias())
 
     @property
     def costo(self):
-        return round(sum(r.cantidad * (r.insumo.costo_unitario or 0) for r in self.receta))
+        """Costo de una unidad para consumir en el local (el empaque de llevar no se cuenta)."""
+        return round(sum(r.cantidad * (r.insumo.costo_unitario or 0) for r in self.receta if not r.solo_llevar))
+
+    def disponibles(self):
+        """Cuántas unidades (tamaño base, para consumir en el local) alcanzan con el inventario de insumos.
+        None si el producto no tiene receta (entonces solo cuenta su stock propio, si lo controla)."""
+        items = [r for r in self.receta if not r.solo_llevar and r.cantidad]
+        if not items:
+            return None
+        return max(0, min(math.floor(((r.insumo.stock or 0) + 1e-6) / r.cantidad) for r in items))
 
     def adicionales_permitidos(self):
         return [a for a in self.categoria.adicionales if a.activo]
@@ -171,7 +205,12 @@ class Producto(db.Model):
                 "imagen": url_for("producto_imagen", pid=self.id, v=self.imagen_v) if self.imagen_v else None,
                 "stock": self.stock if self.controla_stock else None,  # None = no se controla
                 "stock_minimo": self.stock_minimo if self.controla_stock else None,
-                "variantes": [{"id": v.id, "nombre": v.nombre, "extra": v.extra} for v in self.variantes],
+                "disponible": self.disponibles() if BLOQUEAR_SIN_INSUMOS else None,  # por inventario de insumos
+                "opcion": self.opcion,
+                "variantes": [{"id": v.id, "nombre": v.nombre, "extra": v.extra,
+                               "stock": v.stock if self.controla_stock else None,
+                               "stock_minimo": v.stock_minimo if self.controla_stock else None}
+                              for v in self.variantes],
                 "adicionales": [a.id for a in self.adicionales_permitidos()]}
 
 
@@ -205,6 +244,8 @@ class RecetaItem(db.Model):
     producto_id = db.Column(db.Integer, db.ForeignKey("productos.id"), nullable=False)
     insumo_id = db.Column(db.Integer, db.ForeignKey("insumos.id"), nullable=False)
     cantidad = db.Column(db.Float, nullable=False)
+    # Empaque (vaso, tapa, bolsa): solo se gasta en pedidos Para llevar o Domicilio y no crece con el tamaño
+    solo_llevar = db.Column(db.Boolean, default=False, server_default=db.false(), nullable=False)
     insumo = db.relationship("Insumo")
 
 
@@ -232,6 +273,8 @@ class MovimientoProducto(db.Model):
     tipo = db.Column(db.String(20))  # Entrada, Merma, Ajuste, Venta, Anulación
     cantidad = db.Column(db.Integer)  # positivo suma, negativo resta
     stock_resultante = db.Column(db.Integer)
+    variante_id = db.Column(db.Integer)  # sin llave foránea: el historial sobrevive si se quita el sabor
+    variante = db.Column(db.String(40))
     nota = db.Column(db.String(150))
     venta_id = db.Column(db.Integer, db.ForeignKey("ventas.id"))
     usuario_id = db.Column(db.Integer, db.ForeignKey("usuarios.id"))
@@ -339,7 +382,7 @@ class VentaDetalle(db.Model):
     __tablename__ = "venta_detalles"
     id = db.Column(db.Integer, primary_key=True)
     venta_id = db.Column(db.Integer, db.ForeignKey("ventas.id"), nullable=False)
-    producto_id = db.Column(db.Integer, db.ForeignKey("productos.id"), nullable=False)
+    producto_id = db.Column(db.Integer, db.ForeignKey("productos.id"))  # vacío si el producto se borró del catálogo
     nombre = db.Column(db.String(100))
     variante = db.Column(db.String(40))
     adicionales = db.Column(db.String(255))  # nombres separados por coma, para cocina y recibo
@@ -383,6 +426,22 @@ class ObjetivoHistorial(db.Model):
     nota = db.Column(db.String(150))
 
 
+class Auditoria(db.Model):
+    """Registro de quién hizo qué y cuándo. Solo se agrega: ninguna ruta lo edita ni lo borra.
+    No lleva llave foránea al usuario a propósito: el rastro debe sobrevivir aunque la cuenta se elimine
+    o cambie de nombre, por eso se guarda también una copia del nombre y del rol de ese momento."""
+    __tablename__ = "auditoria"
+    id = db.Column(db.Integer, primary_key=True)
+    fecha = db.Column(db.DateTime, default=ahora_co, nullable=False, index=True)
+    usuario_id = db.Column(db.Integer, index=True)
+    usuario_nombre = db.Column(db.String(80))
+    usuario_rol = db.Column(db.String(20))
+    modulo = db.Column(db.String(30), nullable=False, index=True)
+    accion = db.Column(db.String(60), nullable=False)
+    detalle = db.Column(db.String(255))
+    ip = db.Column(db.String(45))
+
+
 # ======================= UTILIDADES =======================
 @login_manager.user_loader
 def cargar_usuario(uid):
@@ -398,6 +457,30 @@ def admin_requerido(f):
             abort(403)
         return f(*a, **kw)
     return wrapper
+
+
+MODULOS_AUDITORIA = ["Acceso", "Ventas", "Pedidos", "Caja", "Productos", "Inventario", "Usuarios", "Objetivos", "Seguridad"]
+# Acciones que el administrador debe poder distinguir de un vistazo
+ACCIONES_ALERTA = ("fallido", "denegado", "sin permiso", "anulado", "eliminado", "desactivado")
+
+
+def ip_cliente():
+    """IP de quien hace la petición. Detrás del proxy de Render llega en X-Forwarded-For. Es informativa:
+    esa cabecera la puede escribir el propio cliente, así que no sirve como prueba por sí sola."""
+    ip = request.remote_addr or ""
+    if EN_RENDER:
+        ip = request.headers.get("X-Forwarded-For", ip).split(",")[0].strip() or ip
+    return ip[:45]
+
+
+def auditar(accion, modulo, detalle="", usuario=None):
+    """Anota un hecho en la auditoría DENTRO de la transacción en curso: se guarda junto con la acción
+    (y si la acción se deshace, el registro también). Quien la llama hace el commit.
+    Nunca pongas contraseñas ni datos secretos en `detalle`."""
+    u = usuario or (current_user if current_user.is_authenticated else None)
+    db.session.add(Auditoria(usuario_id=u.id if u else None, usuario_nombre=u.nombre if u else None,
+                             usuario_rol=u.rol if u else None, modulo=modulo, accion=accion[:60],
+                             detalle=(detalle or "")[:255] or None, ip=ip_cliente(), fecha=ahora_co()))
 
 
 def caja_actual():
@@ -424,6 +507,14 @@ def resumen_caja(caja):
             "por_metodo": {k: v for k, v in por_metodo.items() if v}, "mov": mov, "esperado": esperado}
 
 
+def productos_bajos():
+    """Productos (o cada uno de sus sabores) activos con el stock en el mínimo o por debajo."""
+    prods = Producto.query.filter(Producto.activo.is_(True), Producto.controla_stock.is_(True))
+    return [SimpleNamespace(nombre=nombre, stock=stock, stock_minimo=minimo)
+            for p in prods.options(selectinload(Producto.variantes)).all()
+            for _, nombre, stock, minimo in p.existencias() if stock <= minimo]
+
+
 @app.template_filter("cop")
 def cop(n):
     return "$" + f"{int(n or 0):,}".replace(",", ".")
@@ -434,8 +525,7 @@ def contexto():
     if not current_user.is_authenticated:
         return {"caja_actual": None, "insumos_bajos": 0}
     bajos = Insumo.query.filter(Insumo.activo.is_(True), Insumo.stock <= Insumo.stock_minimo).count()
-    bajos += Producto.query.filter(Producto.activo.is_(True), Producto.controla_stock.is_(True),
-                                   Producto.stock <= Producto.stock_minimo).count()
+    bajos += len(productos_bajos())
     return {"caja_actual": caja_actual(), "insumos_bajos": bajos}
 
 
@@ -481,10 +571,16 @@ def login():
     if current_user.is_authenticated:
         return redirect(url_for("pos"))
     if request.method == "POST":
-        u = Usuario.query.filter_by(usuario=request.form.get("usuario", "").strip().lower()).first()
+        escrito = request.form.get("usuario", "").strip().lower()
+        u = Usuario.query.filter_by(usuario=escrito).first()
         if u and u.activo and u.check_clave(request.form.get("clave", "")):
             login_user(u)
+            auditar("Inicio de sesión", "Acceso", usuario=u)
+            db.session.commit()
             return redirect(request.args.get("next") or url_for("pos"))
+        motivo = "el usuario no existe" if not u else "usuario desactivado" if not u.activo else "contraseña incorrecta"
+        auditar("Inicio de sesión fallido", "Acceso", f"Usuario escrito: «{escrito[:40]}» ({motivo})", usuario=u)
+        db.session.commit()
         flash("Usuario o contraseña incorrectos.", "error")
     return render_template("login.html")
 
@@ -492,6 +588,8 @@ def login():
 @app.route("/logout")
 @login_required
 def logout():
+    auditar("Cierre de sesión", "Acceso")
+    db.session.commit()
     logout_user()
     return redirect(url_for("login"))
 
@@ -507,7 +605,8 @@ def pos():
 @login_required
 def catalogo():
     cats = Categoria.query.order_by(Categoria.orden).all()
-    prods = Producto.query.filter_by(activo=True).order_by(Producto.id).all()
+    prods = (Producto.query.filter_by(activo=True).options(selectinload(Producto.receta).selectinload(RecetaItem.insumo))
+             .order_by(Producto.id).all())
     siguiente = (db.session.query(db.func.max(Venta.id)).scalar() or 0) + 1
     adicionales = Adicional.query.filter_by(activo=True).all()
     return jsonify(categorias=[{"slug": c.slug, "nombre": c.nombre} for c in cats],
@@ -528,7 +627,7 @@ def armar_lineas(items):
         if prod.variantes:
             var = next((v for v in prod.variantes if v.id == it.get("variante")), None)
             if not var:
-                return None, f"Elige el tamaño de {prod.nombre}."
+                return None, f"Elige el {prod.opcion.lower()} de {prod.nombre}."
             precio += var.extra
             var_nombre = var.nombre
         permitidos = {a.id: a for a in prod.adicionales_permitidos()}
@@ -554,43 +653,92 @@ def mover_inventario(insumo, cantidad, tipo, nota="", venta_id=None):
                                         usuario_id=current_user.id if current_user.is_authenticated else None))
 
 
-def stock_insuficiente(items):
-    """Productos con stock controlado que no alcanzan para la orden (suma las líneas repetidas de un mismo producto).
-    Bloquea la fila en PostgreSQL hasta el commit, para que dos cajeros no vendan la última unidad a la vez."""
+def unidades_pedidas(items):
+    """Unidades de la orden por (producto, sabor o tamaño), sumando las líneas repetidas."""
     pedido = {}
     for it in items:
-        pid = int(it.get("id") or 0)
-        pedido[pid] = pedido.get(pid, 0) + int(it.get("cantidad") or 0)
+        clave = (int(it.get("id") or 0), it.get("variante"))
+        pedido[clave] = pedido.get(clave, 0) + int(it.get("cantidad") or 0)
+    return pedido
+
+
+def stock_insuficiente(items):
+    """Productos (o sabores) con stock controlado que no alcanzan para la orden.
+    Bloquea la fila en PostgreSQL hasta el commit, para que dos cajeros no vendan la última unidad a la vez."""
     faltan = []
-    for pid, cant in pedido.items():
+    for (pid, vid), cant in unidades_pedidas(items).items():
         prod = db.session.get(Producto, pid, with_for_update=True)
-        if prod and prod.controla_stock and prod.stock < cant:
-            faltan.append(f"{prod.nombre}: " + ("agotado" if prod.stock <= 0 else f"solo quedan {prod.stock}"))
+        if not prod or not prod.controla_stock:
+            continue
+        nombre, stock = prod.nombre, prod.stock
+        if prod.variantes:
+            v = Variante.query.filter_by(id=vid, producto_id=pid).with_for_update().populate_existing().one()
+            nombre, stock = f"{prod.nombre} {v.nombre}", v.stock
+        if stock < cant:
+            faltan.append(f"{nombre}: " + ("agotado" if stock <= 0 else f"solo quedan {stock}"))
     return faltan
 
 
-def mover_stock_producto(prod, cantidad, tipo, nota="", venta_id=None):
-    """Suma (cantidad > 0) o resta (cantidad < 0) unidades del stock propio del producto y deja el movimiento."""
+def mover_stock_producto(prod, cantidad, tipo, nota="", venta_id=None, variante=None):
+    """Suma (cantidad > 0) o resta (cantidad < 0) unidades y deja el movimiento. Con `variante` se mueve ese
+    sabor o tamaño; el stock del producto queda como la suma de todos."""
     prod.stock = (prod.stock or 0) + int(cantidad)
+    if variante:
+        variante.stock = (variante.stock or 0) + int(cantidad)
     db.session.add(MovimientoProducto(producto_id=prod.id, tipo=tipo, cantidad=int(cantidad),
-                                      stock_resultante=prod.stock, nota=nota[:150], venta_id=venta_id,
+                                      variante_id=variante.id if variante else None,
+                                      variante=variante.nombre if variante else None,
+                                      stock_resultante=variante.stock if variante else prod.stock,
+                                      nota=nota[:150], venta_id=venta_id,
                                       usuario_id=current_user.id if current_user.is_authenticated else None))
 
 
-def consumo_de_venta(items):
-    """Calcula cuánto gasta una orden de cada insumo: receta × tamaño × cantidad + adicionales."""
+def consumo_de_venta(items, tipo="Mesa"):
+    """Calcula cuánto gasta una orden de cada insumo.
+    - Receta × tamaño × cantidad. El empaque (vaso, tapa, bolsa) solo en pedidos para llevar, sin multiplicar por tamaño.
+    - Adicionales: gastan su insumo; si reemplazan a uno de la receta (leche de almendras por leche entera), se
+      descuenta el reemplazo en vez del original, en la misma cantidad que la receta llevaba."""
+    llevar = tipo in LLEVAR
     gasto = {}
     for it in items:
         prod = db.session.get(Producto, int(it["id"]))
+        cant = int(it["cantidad"])
         var = next((v for v in prod.variantes if v.id == it.get("variante")), None)
         factor = var.factor if var and var.factor else 1
+        base = {}  # lo que lleva UNA unidad de esta línea, por insumo
         for r in prod.receta:
-            gasto[r.insumo] = gasto.get(r.insumo, 0) + r.cantidad * factor * it["cantidad"]
-        for aid in it.get("adicionales") or []:
-            a = db.session.get(Adicional, aid)
-            if a and a.insumo:
-                gasto[a.insumo] = gasto.get(a.insumo, 0) + (a.insumo_cantidad or 0) * it["cantidad"]
+            if r.solo_llevar:
+                if llevar:
+                    gasto[r.insumo] = gasto.get(r.insumo, 0) + r.cantidad * cant
+                continue
+            base[r.insumo] = base.get(r.insumo, 0) + r.cantidad * factor
+        en_receta = set(base)
+        for a_id in it.get("adicionales") or []:
+            a = db.session.get(Adicional, a_id)
+            if not a or not a.insumo:
+                continue
+            if a.reemplaza in en_receta:  # la leche de almendras ocupa el lugar de la entera (una sola vez)
+                cambia, base[a.reemplaza] = base[a.reemplaza], 0
+                gasto[a.insumo] = gasto.get(a.insumo, 0) + cambia * cant
+            else:  # cantidad fija (también si no hay nada que reemplazar: un espresso con leche de almendras)
+                gasto[a.insumo] = gasto.get(a.insumo, 0) + (a.insumo_cantidad or 0) * cant
+        for insumo, q in base.items():
+            if q > 0:
+                gasto[insumo] = gasto.get(insumo, 0) + q * cant
     return gasto
+
+
+def insumos_insuficientes(items, tipo):
+    """Insumos que no alcanzan para la orden. Bloquea las filas en PostgreSQL hasta el commit, para que dos cajeros
+    no gasten el mismo café a la vez. Devuelve los mensajes (lista vacía si alcanza todo)."""
+    faltan = []
+    for insumo, necesita in sorted(consumo_de_venta(items, tipo).items(), key=lambda kv: kv[0].id):
+        actual = (Insumo.query.filter_by(id=insumo.id).with_for_update().populate_existing().one()).stock or 0
+        if actual + 1e-6 < necesita:
+            u = insumo.unidad
+            faltan.append(f"{insumo.nombre}: " + ("agotado" if actual <= 0 else f"quedan {actual:g} {u}")
+                          + f" y la orden necesita {necesita:g} {u}")
+    return faltan
 
 
 @app.post("/api/ventas")
@@ -623,6 +771,11 @@ def crear_venta():
     if faltan:
         db.session.rollback()  # suelta el bloqueo de las filas
         return jsonify(error="Sin stock suficiente · " + "; ".join(faltan) + "."), 400
+    if BLOQUEAR_SIN_INSUMOS:
+        faltan = insumos_insuficientes(items, tipo)
+        if faltan:
+            db.session.rollback()
+            return jsonify(error="Sin inventario suficiente · " + "; ".join(faltan) + "."), 400
     total = round(bruto * (1 - desc / 100))
     base = round(total / (1 + IVA))
     venta = Venta(usuario_id=current_user.id, caja_id=caja.id, tipo=tipo, metodo_pago=metodo, token=token,
@@ -659,18 +812,18 @@ def crear_venta():
     db.session.add(venta)
     try:
         db.session.flush()  # para tener venta.id (y que la base rechace un token repetido)
-        # Los insumos de la receta no bloquean la venta: si el stock queda negativo, se ve como alerta en Inventario.
-        # El stock propio de un producto sí la bloquea (se verificó arriba).
-        for insumo, cant in consumo_de_venta(items).items():
+        # Los insumos y el stock propio de los productos ya se verificaron arriba (BLOQUEAR_SIN_INSUMOS):
+        # si esa opción se apaga, el stock de un insumo puede quedar negativo y se ve como alerta en Inventario.
+        for insumo, cant in consumo_de_venta(items, tipo).items():
             mover_inventario(insumo, -cant, "Venta", f"Ticket #{venta.id:04d}", venta.id)
-        # Igual para el stock propio de los productos que lo controlan (suma las líneas repetidas de un mismo producto)
-        vendidas = {}
-        for d in venta.detalles:
-            vendidas[d.producto_id] = vendidas.get(d.producto_id, 0) + d.cantidad
-        for pid, cant in vendidas.items():
+        # Igual para el stock propio de los productos que lo controlan, cada sabor por separado
+        for (pid, vid), cant in unidades_pedidas(items).items():
             prod = db.session.get(Producto, pid)
             if prod and prod.controla_stock:
-                mover_stock_producto(prod, -cant, "Venta", f"Ticket #{venta.id:04d}", venta.id)
+                var = db.session.get(Variante, vid) if prod.variantes else None
+                mover_stock_producto(prod, -cant, "Venta", f"Ticket #{venta.id:04d}", venta.id, var)
+        auditar("Venta registrada", "Ventas", f"Ticket #{venta.id:04d} · {cop(total)} · {metodo} · {tipo}"
+                + (f" · descuento {desc:g}%" if desc else ""))
         db.session.commit()
     except IntegrityError:
         db.session.rollback()
@@ -739,6 +892,8 @@ def cambiar_estado_pedido(vid):
     ahora = ahora_co()
     if nuevo == "Cancelado":
         if not current_user.es_admin:
+            auditar("Intento de anular pedido sin permiso", "Seguridad", f"Ticket #{v.id:04d}")
+            db.session.commit()
             return jsonify(error="Solo un administrador puede anular pedidos."), 403
         if v.estado == "Cancelado":
             return jsonify(error="El pedido ya está anulado."), 400
@@ -747,7 +902,11 @@ def cambiar_estado_pedido(vid):
         for m in MovimientoInventario.query.filter_by(venta_id=v.id, tipo="Venta").all():
             mover_inventario(m.insumo, -m.cantidad, "Anulación", f"Ticket #{v.id:04d}", v.id)
         for m in MovimientoProducto.query.filter_by(venta_id=v.id, tipo="Venta").all():
-            mover_stock_producto(m.producto, -m.cantidad, "Anulación", f"Ticket #{v.id:04d}", v.id)
+            var = db.session.get(Variante, m.variante_id) if m.variante_id else None
+            if m.producto.variantes and (not var or var.producto_id != m.producto_id):
+                continue  # ese sabor ya no existe: no hay a cuál devolverle las unidades
+            mover_stock_producto(m.producto, -m.cantidad, "Anulación", f"Ticket #{v.id:04d}", v.id, var)
+        auditar("Pedido anulado", "Pedidos", f"Ticket #{v.id:04d} · {cop(v.total)} · estaba «{v.estado}»")
     elif SIGUIENTE.get(v.estado) != nuevo:
         return jsonify(error=f"El pedido está en «{v.estado}» y no puede pasar a «{nuevo}»."), 409
     campo = {"En preparación": "preparando_en", "Listo": "listo_en", "Entregado": "entregado_en"}.get(nuevo)
@@ -851,13 +1010,13 @@ def api_dashboard():
     filas = (db.session.query(VentaDetalle.producto_id, db.func.max(VentaDetalle.nombre), unidades)
              .join(Venta, Venta.id == VentaDetalle.venta_id)
              .filter(Venta.fecha >= dia, Venta.fecha < fin, Venta.estado != "Cancelado")
-             .group_by(VentaDetalle.producto_id)
+             .group_by(VentaDetalle.producto_id,  # los de productos ya borrados se separan por nombre
+                       db.case((VentaDetalle.producto_id.is_(None), VentaDetalle.nombre), else_=""))
              .order_by(unidades.desc(), db.func.max(VentaDetalle.nombre)).limit(5).all())
 
     # Stock bajo: es el estado actual del inventario, no depende del día elegido
     bajos = Insumo.query.filter(Insumo.activo.is_(True), Insumo.stock <= Insumo.stock_minimo).all()
-    bajos += Producto.query.filter(Producto.activo.is_(True), Producto.controla_stock.is_(True),
-                                   Producto.stock <= Producto.stock_minimo).all()
+    bajos += productos_bajos()
     bajos.sort(key=lambda i: (i.stock / i.stock_minimo) if i.stock_minimo else i.stock)
 
     return jsonify(
@@ -895,6 +1054,7 @@ def abrir_caja():
         flash("Escribe un fondo inicial válido (0 o más).", "error")
         return redirect(url_for("caja"))
     db.session.add(CajaSesion(abierta_por_id=current_user.id, fondo_inicial=fondo))
+    auditar("Caja abierta", "Caja", f"Fondo inicial {cop(fondo)}")
     db.session.commit()
     flash(f"Caja abierta con un fondo de {cop(fondo)}.", "ok")
     return redirect(url_for("pos"))
@@ -914,6 +1074,7 @@ def movimiento_caja():
         return redirect(url_for("caja"))
     db.session.add(MovimientoCaja(caja_id=c.id, tipo=tipo, monto=valor, concepto=concepto[:150],
                                   usuario_id=current_user.id))
+    auditar(f"Caja: {tipo.lower()}", "Caja", f"{cop(valor)} · {concepto[:150]}")
     db.session.commit()
     flash(f"{tipo} de {cop(valor)} registrado.", "ok")
     return redirect(url_for("caja"))
@@ -932,8 +1093,10 @@ def cerrar_caja():
     c.total_ventas, c.efectivo_esperado, c.efectivo_contado = r["total"], r["esperado"], contado
     c.diferencia = contado - r["esperado"]
     c.observaciones = request.form.get("observaciones", "").strip()[:255]
-    db.session.commit()
     d = c.diferencia
+    auditar("Caja cerrada", "Caja", f"Ventas {cop(r['total'])} · esperado {cop(r['esperado'])} · contado {cop(contado)} · "
+            + ("sin diferencia" if d == 0 else f"{'sobrante' if d > 0 else 'faltante'} {cop(abs(d))}"))
+    db.session.commit()
     flash("Caja cerrada sin diferencias." if d == 0 else
           f"Caja cerrada con un {'sobrante' if d > 0 else 'faltante'} de {cop(abs(d))}.", "ok" if d == 0 else "error")
     return redirect(url_for("caja"))
@@ -995,8 +1158,9 @@ def archivo_muy_grande(_):
 @app.route("/productos/nuevo", methods=["GET", "POST"])
 @app.route("/productos/<int:pid>", methods=["GET", "POST"])
 @login_required
-@admin_requerido
 def producto_form(pid=None):
+    if pid and not current_user.es_admin:  # el equipo registra productos nuevos; cambiarlos es del administrador
+        abort(403)
     p = db.get_or_404(Producto, pid) if pid else Producto(activo=True)
     cats = Categoria.query.order_by(Categoria.orden).all()
     insumos = Insumo.query.filter_by(activo=True).order_by(Insumo.nombre).all()
@@ -1013,6 +1177,8 @@ def producto_form(pid=None):
             except Exception:
                 flash("No pude leer esa imagen. Usa un archivo JPG, PNG o WEBP.", "error")
                 return render_template("producto_form.html", activo="productos", p=p, categorias=cats, insumos=insumos)
+        antes = None if p.id is None else {"nombre": p.nombre, "precio": cop(p.precio),
+                                          "categoría": p.categoria.nombre if p.categoria else "", "activo": "sí" if p.activo else "no"}
         p.nombre, p.precio, p.categoria = f["nombre"].strip()[:100], precio, cat
         p.emoji, p.codigo = (f.get("emoji") or "☕").strip()[:10], f.get("codigo", "").strip()[:40] or None
         p.activo = f.get("activo") == "on"
@@ -1020,6 +1186,24 @@ def producto_form(pid=None):
         nuevo_stock = numero(f.get("stock"))
         if minimo is None or nuevo_stock is None or minimo < 0 or nuevo_stock < 0:
             flash("El stock y el mínimo del producto deben ser números de cero en adelante.", "error")
+            return render_template("producto_form.html", activo="productos", p=p, categorias=cats, insumos=insumos)
+        # Sabores o tamaños: cada fila conserva su id para no perder su stock al editar
+        opcion = f.get("opcion") if f.get("opcion") in OPCIONES else "Tamaño"
+        controla = f.get("controla_stock") == "on"
+        filas = []
+        columnas = [f.getlist(c) for c in ("var_nombre", "var_id", "var_extra", "var_factor", "var_stock", "var_minimo")]
+        for i, n in enumerate(columnas[0]):
+            if not n.strip():
+                continue
+            vid, extra, factor, st, mi = [col[i] if i < len(col) else "" for col in columnas[1:]]
+            st, mi = numero(st), numero(mi)
+            if st is None or mi is None or not 0 <= st < 1e9 or not 0 <= mi < 1e9:
+                flash("El stock y el mínimo de cada opción deben ser números de cero en adelante.", "error")
+                return render_template("producto_form.html", activo="productos", p=p, categorias=cats, insumos=insumos)
+            filas.append({"id": int(vid) if vid.isdigit() else None, "nombre": n.strip()[:40], "extra": monto(extra) or 0,
+                          "factor": numero(factor, 1) or 1, "stock": int(st), "minimo": int(mi)})
+        if len({d["nombre"].lower() for d in filas}) != len(filas):
+            flash("Hay dos opciones con el mismo nombre.", "error")
             return render_template("producto_form.html", activo="productos", p=p, categorias=cats, insumos=insumos)
         if datos_img:
             if p.imagen_obj:
@@ -1029,18 +1213,32 @@ def producto_form(pid=None):
             p.imagen_v = (p.imagen_v or 0) + 1
         elif f.get("quitar_imagen") == "on":
             p.imagen_obj, p.imagen_v = None, None
-        # Variantes: se reemplazan por las del formulario
-        p.variantes = []
-        for i, (n, e, fa) in enumerate(zip(f.getlist("var_nombre"), f.getlist("var_extra"), f.getlist("var_factor"))):
-            if n.strip():
-                p.variantes.append(Variante(nombre=n.strip()[:40], extra=monto(e) or 0,
-                                            factor=numero(fa, 1) or 1, orden=i))
-        p.receta = []
-        for iid, c in zip(f.getlist("rec_insumo"), f.getlist("rec_cantidad")):
+        existentes = {v.id: v for v in p.variantes}
+        variantes = []
+        for i, d in enumerate(filas):
+            v = existentes.pop(d["id"], None) or Variante(stock=0)
+            v.nombre, v.extra, v.factor, v.stock_minimo, v.orden = d["nombre"], d["extra"], d["factor"], d["minimo"], i
+            variantes.append(v)
+        modos = f.getlist("rec_modo")  # por fila: "" = siempre, "llevar" = solo en pedidos para llevar o domicilio
+        receta = []
+        for k, (iid, c) in enumerate(zip(f.getlist("rec_insumo"), f.getlist("rec_cantidad"))):
             cant = numero(c)
             if iid and cant and cant > 0:
-                p.receta.append(RecetaItem(insumo_id=int(iid), cantidad=cant))
-        controla = f.get("controla_stock") == "on"
+                receta.append(RecetaItem(insumo_id=int(iid), cantidad=cant, solo_llevar=k < len(modos) and modos[k] == "llevar"))
+        if controla and receta:
+            db.session.rollback()
+            flash("Un producto lleva receta o stock propio, no los dos: se descontaría dos veces. "
+                  "Quita la receta, o desactiva «Controlar el stock de este producto».", "error")
+            return render_template("producto_form.html", activo="productos", p=p, categorias=cats, insumos=insumos)
+        if len({r.insumo_id for r in receta}) != len(receta):
+            db.session.rollback()
+            flash("Un insumo aparece dos veces en la receta. Suma las cantidades en una sola fila.", "error")
+            return render_template("producto_form.html", activo="productos", p=p, categorias=cats, insumos=insumos)
+        p.receta = receta
+        if existentes:  # sabores que se quitaron: su historial se conserva, sin apuntar a ellos
+            MovimientoProducto.query.filter(MovimientoProducto.variante_id.in_(list(existentes))).update(
+                {"variante_id": None}, synchronize_session=False)
+        p.variantes, p.opcion = variantes, opcion
         era_nuevo = p.id is None
         p.controla_stock, p.stock_minimo = controla, int(minimo)
         if era_nuevo:
@@ -1048,13 +1246,31 @@ def producto_form(pid=None):
         db.session.add(p)
         db.session.flush()
         if controla:  # el número que escribió es el conteo real: la diferencia queda como movimiento
-            conteo = int(nuevo_stock)
-            if conteo != (p.stock or 0):
-                mover_stock_producto(p, conteo - (p.stock or 0), "Entrada" if era_nuevo else "Ajuste",
-                                     "Stock inicial" if era_nuevo else f"Conteo al editar el producto: {conteo}")
+            tipo_mov = "Entrada" if era_nuevo else "Ajuste"
+            if p.variantes:
+                sin_asignar = (p.stock or 0) - sum(v.stock or 0 for v in p.variantes)
+                if sin_asignar:  # p. ej. tenía stock general y ahora se cuenta por sabor
+                    mover_stock_producto(p, -sin_asignar, "Ajuste", "Ahora el stock se cuenta por opción")
+                conteos = [(v, d["stock"]) for v, d in zip(p.variantes, filas)]
+            else:
+                conteos = [(None, int(nuevo_stock))]
+            for var, conteo in conteos:
+                actual = (var.stock if var else p.stock) or 0
+                if conteo != actual:
+                    mover_stock_producto(p, conteo - actual, tipo_mov,
+                                         "Stock inicial" if era_nuevo else f"Conteo al editar el producto: {conteo}",
+                                         variante=var)
+        if era_nuevo:
+            auditar("Producto creado", "Productos", f"{p.nombre} · {cop(p.precio)} · {cat.nombre}")
+        else:
+            despues = {"nombre": p.nombre, "precio": cop(p.precio), "categoría": cat.nombre, "activo": "sí" if p.activo else "no"}
+            cambios = [f"{k}: {antes[k]} → {despues[k]}" for k in despues if antes[k] != despues[k]]
+            if datos_img or f.get("quitar_imagen") == "on":
+                cambios.append("imagen")
+            auditar("Producto editado", "Productos", f"{antes['nombre']}: " + ("; ".join(cambios) or "receta, opciones o stock"))
         db.session.commit()
         flash(f"Producto {p.nombre} guardado.", "ok")
-        return redirect(url_for("productos"))
+        return redirect(url_for("productos" if current_user.es_admin else "inventario"))
     return render_template("producto_form.html", activo="productos", p=p, categorias=cats, insumos=insumos)
 
 
@@ -1068,6 +1284,7 @@ def crear_categoria():
         flash("Escribe un nombre de categoría que no exista.", "error")
     else:
         db.session.add(Categoria(nombre=nombre[:60], slug=slug, orden=Categoria.query.count()))
+        auditar("Categoría creada", "Productos", nombre[:60])
         db.session.commit()
         flash(f"Categoría {nombre} creada.", "ok")
     return redirect(url_for("productos"))
@@ -1086,6 +1303,7 @@ def guardar_adicional():
     a.nombre, a.precio, a.activo = f["nombre"].strip()[:60], precio, True
     a.insumo_id = int(f["insumo"]) if f.get("insumo") else None
     a.insumo_cantidad = cant or 0
+    a.reemplaza_id = int(f["reemplaza"]) if f.get("reemplaza") and a.insumo_id and f["reemplaza"] != f["insumo"] else None
     a_cats = [c for c in Categoria.query.all() if str(c.id) in f.getlist("categorias")]
     for c in Categoria.query.all():
         if c in a_cats and a not in c.adicionales:
@@ -1093,6 +1311,7 @@ def guardar_adicional():
         if c not in a_cats and a in c.adicionales:
             c.adicionales.remove(a)
     db.session.add(a)
+    auditar("Adicional editado" if f.get("id") else "Adicional creado", "Productos", f"{a.nombre} · {cop(a.precio)}")
     db.session.commit()
     flash(f"Adicional {a.nombre} guardado.", "ok")
     return redirect(url_for("productos"))
@@ -1106,8 +1325,21 @@ def inventario():
     movs = MovimientoInventario.query.order_by(MovimientoInventario.fecha.desc()).limit(60).all()
     prods = Producto.query.filter_by(controla_stock=True).order_by(Producto.nombre).all()
     movs_prod = MovimientoProducto.query.order_by(MovimientoProducto.fecha.desc()).limit(60).all()
-    return render_template("inventario.html", activo="inventario", insumos=insumos, movs=movs,
-                           prods=prods, movs_prod=movs_prod, bajos_prod=sum(1 for q in prods if q.activo and q.stock_bajo),
+    # En qué productos y adicionales se usa cada insumo (para ver qué se afecta si falta)
+    usos = {}
+    filas = (db.session.query(RecetaItem.insumo_id, Producto.nombre).join(Producto, Producto.id == RecetaItem.producto_id)
+             .filter(Producto.activo.is_(True)).order_by(Producto.nombre).all())
+    for insumo_id, nombre in filas:
+        usos.setdefault(insumo_id, []).append(nombre)
+    for a in Adicional.query.filter(Adicional.activo.is_(True), Adicional.insumo_id.isnot(None)).order_by(Adicional.nombre).all():
+        usos.setdefault(a.insumo_id, []).append("+ " + a.nombre)
+    existencias = [SimpleNamespace(valor=f"{q.id}:{v.id}" if v else str(q.id), nombre=nombre, stock=stock,
+                                   minimo=minimo, activo=q.activo)
+                   for q in prods for v, nombre, stock, minimo in q.existencias()]
+    return render_template("inventario.html", activo="inventario",
+                           categorias=Categoria.query.order_by(Categoria.orden).all(), insumos=insumos, movs=movs, usos=usos,
+                           prods=existencias, movs_prod=movs_prod,
+                           bajos_prod=sum(1 for q in existencias if q.activo and q.stock <= q.minimo),
                            unidades=UNIDADES, tipos=TIPOS_INV, bajos=sum(1 for i in insumos if i.bajo))
 
 
@@ -1115,31 +1347,69 @@ def inventario():
 @login_required
 def movimiento_producto():
     f = request.form
-    q = db.session.get(Producto, int(f.get("producto") or 0))
+    pid, _, vid = f.get("producto", "").partition(":")  # "producto" o "producto:sabor"
+    q = db.session.get(Producto, int(pid)) if pid.isdigit() else None
+    var = next((v for v in q.variantes if str(v.id) == vid), None) if q else None
     tipo, cant = f.get("tipo"), numero(f.get("cantidad"))
-    if not q or not q.controla_stock or tipo not in TIPOS_INV or cant is None or cant != int(cant) \
+    if not q or not q.controla_stock or (q.variantes and not var) or tipo not in TIPOS_INV or cant is None or cant != int(cant) \
             or (tipo != "Ajuste" and cant <= 0) or (tipo == "Ajuste" and cant < 0):
         flash("Revisa el producto, el tipo y la cantidad (en unidades enteras).", "error")
         return redirect(url_for("inventario"))
     cant, nota = int(cant), f.get("nota", "").strip()
     if tipo == "Entrada":
-        mover_stock_producto(q, cant, tipo, nota or "Compra")
+        mover_stock_producto(q, cant, tipo, nota or "Compra", variante=var)
     elif tipo == "Merma":
-        mover_stock_producto(q, -cant, tipo, nota or "Dañado o vencido")
+        mover_stock_producto(q, -cant, tipo, nota or "Dañado o vencido", variante=var)
     else:  # Ajuste: la cantidad es el conteo físico real
-        mover_stock_producto(q, cant - q.stock, tipo, nota or f"Conteo físico: {cant}")
+        mover_stock_producto(q, cant - (var or q).stock, tipo, nota or f"Conteo físico: {cant}", variante=var)
+    nombre, queda = (f"{q.nombre} · {var.nombre}", var.stock) if var else (q.nombre, q.stock)
+    auditar(f"Producto: {tipo.lower()} de stock", "Inventario", f"{nombre} · {cant} und · stock resultante {queda}"
+            + (f" · {nota[:80]}" if nota else ""))
     db.session.commit()
-    flash(f"{tipo} de {q.nombre} registrada. Stock actual: {q.stock} und.", "ok")
+    flash(f"{tipo} de {nombre} registrada. Stock actual: {queda} und.", "ok")
     return redirect(url_for("inventario"))
+
+
+def registrar_para_vender(f, nombre):
+    """Lo que se registra en Inventario para venderlo queda como producto con stock propio (no como insumo,
+    para no contarlo dos veces). Se puede vender enseguida y sus entradas se registran en Inventario."""
+    def volver(mensaje, tipo="error"):
+        flash(mensaje, tipo)
+        return redirect(url_for("inventario"))
+
+    precio, cat = monto(f.get("precio")), db.session.get(Categoria, int(f.get("categoria") or 0))
+    opciones = [(n.strip()[:40], numero(c)) for n, c in zip(f.getlist("sabor"), f.getlist("sabor_stock")) if n.strip()]
+    cantidades = [c for _, c in opciones] if opciones else [numero(f.get("stock_inicial"))]
+    minimo = numero(f.get("stock_minimo"))
+    if not nombre or not precio or not cat:
+        return volver("Para venderlo escribe el nombre, el precio y la categoría.")
+    if any(c is None or not 0 <= c < 1e9 or c != int(c) for c in cantidades + [minimo]):
+        return volver("Las unidades y el mínimo deben ser números enteros de cero en adelante.")
+    if len({n.lower() for n, _ in opciones}) != len(opciones):
+        return volver("Hay dos sabores con el mismo nombre.")
+    if Producto.query.filter(db.func.lower(Producto.nombre) == nombre.lower()).first():
+        return volver("Ya existe un producto con ese nombre. Sus entradas se registran en «Movimiento de un producto».")
+    p = Producto(nombre=nombre, precio=precio, categoria=cat, controla_stock=True, stock=0,
+                 stock_minimo=int(minimo), opcion="Sabor" if opciones else "Tamaño")
+    p.variantes = [Variante(nombre=n, orden=i, stock=0, stock_minimo=int(minimo)) for i, (n, _) in enumerate(opciones)]
+    db.session.add(p)
+    db.session.flush()
+    for var, cant in zip(p.variantes or [None], cantidades):
+        if cant:
+            mover_stock_producto(p, int(cant), "Entrada", "Stock inicial", variante=var)
+    auditar("Producto creado", "Productos", f"{p.nombre} · {cop(p.precio)} · {cat.nombre} · desde Inventario")
+    db.session.commit()
+    return volver(f"{p.nombre} quedó registrado como producto a {cop(p.precio)}. Ya se puede vender.", "ok")
 
 
 @app.post("/inventario/insumo")
 @login_required
-@admin_requerido
 def guardar_insumo():
     f = request.form
     i = db.session.get(Insumo, int(f["id"])) if f.get("id") else None
     nombre = f.get("nombre", "").strip()[:80]
+    if not f.get("id") and f.get("vender") == "on":
+        return registrar_para_vender(f, nombre)
     minimo, costo = numero(f.get("stock_minimo")), numero(f.get("costo_unitario"))
     if not nombre or f.get("unidad") not in UNIDADES or minimo is None or costo is None or minimo < 0 or costo < 0:
         flash("Revisa el nombre, la unidad, el mínimo y el costo del insumo.", "error")
@@ -1156,6 +1426,8 @@ def guardar_insumo():
     inicial = numero(f.get("stock_inicial"))
     if not f.get("id") and inicial:
         mover_inventario(i, inicial, "Entrada", "Stock inicial")
+    auditar("Insumo editado" if f.get("id") else "Insumo creado", "Inventario",
+            f"{nombre} · mínimo {minimo:g} {f['unidad']} · costo {costo:g}")
     db.session.commit()
     flash(f"Insumo {nombre} guardado.", "ok")
     return redirect(url_for("inventario"))
@@ -1180,6 +1452,8 @@ def movimiento_inventario():
         mover_inventario(i, -cant, tipo, nota or "Desperdicio")
     else:  # Ajuste: la cantidad es el conteo físico real
         mover_inventario(i, cant - i.stock, tipo, nota or f"Conteo físico: {cant:g} {i.unidad}")
+    auditar(f"Insumo: {tipo.lower()}", "Inventario", f"{i.nombre} · {cant:g} {i.unidad} · stock resultante {i.stock:g}"
+            + (f" · {nota[:80]}" if nota else ""))
     db.session.commit()
     flash(f"{tipo} de {i.nombre} registrada. Stock actual: {i.stock:g} {i.unidad}.", "ok")
     return redirect(url_for("inventario"))
@@ -1430,6 +1704,9 @@ def registrar_historial(o, accion, anterior=None, nota=""):
     db.session.add(ObjetivoHistorial(objetivo=o, usuario_id=current_user.id, accion=accion, monto_anterior=anterior,
                                      monto_nuevo=o.monto, activo_nuevo=o.activo, nota=(nota or "").strip()[:150] or None,
                                      fecha=ahora_co()))
+    dueno = o.usuario or (db.session.get(Usuario, o.usuario_id) if o.usuario_id else None)
+    cambio = f"{cop(anterior)} → {cop(o.monto)}" if anterior is not None and anterior != o.monto else cop(o.monto)
+    auditar(f"Objetivo {accion.lower()}", "Objetivos", f"{dueno.nombre if dueno else 'Todo el equipo'} · {PERIODOS[o.periodo]}: {cambio}")
 
 
 def meta_valida(valor):
@@ -1535,6 +1812,12 @@ def cumplimiento_objetivos():
 
 @app.errorhandler(403)
 def prohibido(e):
+    if current_user.is_authenticated:  # alguien con sesión intentó entrar a algo que no le corresponde
+        try:
+            auditar("Acceso denegado", "Seguridad", f"{request.method} {request.path}")
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
     if request.path.startswith("/api/"):
         return jsonify(error="No tienes permiso para ver esto."), 403
     return e
@@ -1571,6 +1854,7 @@ def usuarios():
             u = Usuario(nombre=nombre[:80], usuario=usuario[:40], rol=rol)
             u.set_clave(clave)
             db.session.add(u)
+            auditar("Usuario creado", "Usuarios", f"{u.nombre} (@{u.usuario}) · rol {u.rol}")
             db.session.commit()
             flash(f"Usuario {nombre} creado.", "ok")
         return redirect(url_for("usuarios"))
@@ -1592,9 +1876,14 @@ def editar_usuario(uid):
     elif u.rol == ROL_ADMIN and rol != ROL_ADMIN and u.activo and admins_restantes(u.id) == 0:
         flash("Debe quedar al menos un administrador activo.", "error")
     else:
+        cambios = [f"{campo} «{antes}» → «{ahora}»" for campo, antes, ahora in
+                   (("nombre", u.nombre, nombre[:80]), ("usuario", u.usuario, usuario[:40]), ("rol", u.rol, rol)) if antes != ahora]
+        if clave:
+            cambios.append("contraseña cambiada")  # nunca se guarda la contraseña, solo que cambió
         u.nombre, u.usuario, u.rol = nombre[:80], usuario[:40], rol
         if clave:
             u.set_clave(clave)
+        auditar("Usuario editado", "Usuarios", f"{u.nombre} (@{u.usuario}): " + ("; ".join(cambios) or "sin cambios"))
         db.session.commit()
         flash(f"Datos de {u.nombre} actualizados.", "ok")
     return redirect(url_for("usuarios"))
@@ -1611,6 +1900,7 @@ def cambiar_estado(uid):
         flash("Debe quedar al menos un administrador activo.", "error")
     else:
         u.activo = not u.activo
+        auditar(f"Usuario {'activado' if u.activo else 'desactivado'}", "Usuarios", f"{u.nombre} (@{u.usuario})")
         db.session.commit()
         flash(f"{u.nombre} {'activado' if u.activo else 'desactivado'}.", "ok")
     return redirect(url_for("usuarios"))
@@ -1629,6 +1919,7 @@ def eliminar_usuario(uid):
         flash(f"{u.nombre} ya tiene ventas o movimientos registrados, así que no se puede eliminar sin perder el historial. Desactívalo.", "error")
     else:
         nombre = u.nombre
+        auditar("Usuario eliminado", "Usuarios", f"{nombre} (@{u.usuario}) · rol {u.rol}")
         for o in Objetivo.query.filter_by(usuario_id=u.id).all():  # sus metas propias se van con él
             db.session.delete(o)
         db.session.delete(u)
@@ -1637,65 +1928,86 @@ def eliminar_usuario(uid):
     return redirect(url_for("usuarios"))
 
 
-# ======================= DATOS INICIALES =======================
-SEED_CATS = [("cal", "Café caliente"), ("fri", "Bebidas frías"), ("pan", "Panadería"),
-             ("rep", "Repostería"), ("san", "Sándwiches"), ("com", "Combos")]
-SEED_PRODS = [("Espresso", 4500, "☕", "cal"), ("Capuchino", 6500, "☕", "cal"), ("Café latte", 6800, "🥛", "cal"),
-              ("Americano", 4200, "☕", "cal"), ("Mocaccino", 7200, "🍫", "cal"), ("Tinto", 2500, "☕", "cal"),
-              ("Cold brew", 7500, "🧊", "fri"), ("Frappé de café", 8200, "🥤", "fri"), ("Té chai latte", 7000, "🍵", "fri"),
-              ("Jugo de naranja", 6000, "🍊", "fri"), ("Limonada de coco", 7800, "🥥", "fri"),
-              ("Croissant de mantequilla", 5500, "🥐", "pan"), ("Pandebono", 3500, "🧀", "pan"), ("Almojábana", 3500, "🫓", "pan"),
-              ("Muffin de arándanos", 5800, "🧁", "rep"), ("Torta de zanahoria", 6800, "🍰", "rep"),
-              ("Brownie con helado", 7500, "🍫", "rep"), ("Sándwich jamón y queso", 11500, "🥪", "san"),
-              ("Empanada de carne", 3200, "🥟", "san"), ("Combo desayuno", 14900, "🍳", "com"), ("Combo tarde", 10500, "🎁", "com")]
+# ======================= AUDITORÍA (solo administradores) =======================
+POR_PAGINA_AUD = 50
+LIMITE_EXPORTAR = 10000
 
 
-SEED_ADICIONALES = [("Shot extra de espresso", 2000, ["cal", "fri"]), ("Leche de almendras", 2500, ["cal", "fri"]),
-                    ("Leche deslactosada", 1000, ["cal", "fri"]), ("Crema chantillí", 1500, ["cal", "fri", "rep"]),
-                    ("Sirope de vainilla", 1500, ["cal", "fri"]), ("Queso extra", 2000, ["san", "pan"]),
-                    ("Helado adicional", 3000, ["rep"])]
-SEED_VARIANTES = {"cal": [("Pequeño", 0), ("Grande", 1500)], "fri": [("Mediano", 0), ("Grande", 2000)]}
+def filtros_auditoria(args):
+    """Convierte los parámetros de la URL en (consulta, filtros limpios). Solo lectura."""
+    f = {"desde": (args.get("desde") or "").strip(), "hasta": (args.get("hasta") or "").strip(),
+         "usuario": (args.get("usuario") or "").strip(), "modulo": (args.get("modulo") or "").strip(),
+         "q": (args.get("q") or "").strip()[:80]}
+    q = Auditoria.query
+    if (d := parse_fecha(f["desde"])):
+        q = q.filter(Auditoria.fecha >= d)
+    if (h := parse_fecha(f["hasta"])):
+        q = q.filter(Auditoria.fecha < h + timedelta(days=1))
+    if f["usuario"].isdigit():
+        q = q.filter(Auditoria.usuario_id == int(f["usuario"]))
+    if f["modulo"] in MODULOS_AUDITORIA:
+        q = q.filter(Auditoria.modulo == f["modulo"])
+    else:
+        f["modulo"] = ""
+    if f["q"]:
+        t = f["q"].lower()
+        q = q.filter(db.or_(*[db.func.lower(c).contains(t, autoescape=True)
+                              for c in (Auditoria.accion, Auditoria.detalle, Auditoria.usuario_nombre)]))
+    return q.order_by(Auditoria.fecha.desc(), Auditoria.id.desc()), f
 
 
-SEED_INSUMOS = [("Café en grano", "g", 5000, 1000, 60), ("Leche entera", "ml", 20000, 4000, 4.5),
-                ("Leche de almendras", "ml", 3000, 1000, 14), ("Leche deslactosada", "ml", 5000, 1000, 5.5),
-                ("Chocolate en polvo", "g", 1000, 200, 30), ("Crema chantillí", "g", 1000, 200, 25),
-                ("Sirope de vainilla", "ml", 750, 150, 40), ("Hielo", "g", 10000, 2000, 1),
-                ("Croissant", "und", 20, 5, 2000), ("Pandebono", "und", 30, 10, 1200), ("Almojábana", "und", 30, 10, 1200),
-                ("Pan tajado", "und", 40, 10, 300), ("Jamón", "g", 2000, 400, 28), ("Queso", "g", 3000, 500, 25),
-                ("Naranja", "und", 40, 12, 500), ("Vaso para llevar", "und", 200, 50, 350)]
-SEED_RECETAS = {"Espresso": [("Café en grano", 9)], "Americano": [("Café en grano", 9)], "Tinto": [("Café en grano", 7)],
-                "Capuchino": [("Café en grano", 9), ("Leche entera", 150)], "Café latte": [("Café en grano", 9), ("Leche entera", 200)],
-                "Mocaccino": [("Café en grano", 9), ("Leche entera", 150), ("Chocolate en polvo", 15)],
-                "Cold brew": [("Café en grano", 18), ("Hielo", 150)], "Frappé de café": [("Café en grano", 9), ("Leche entera", 120), ("Hielo", 200)],
-                "Croissant de mantequilla": [("Croissant", 1)], "Pandebono": [("Pandebono", 1)], "Almojábana": [("Almojábana", 1)],
-                "Sándwich jamón y queso": [("Pan tajado", 2), ("Jamón", 40), ("Queso", 30)], "Jugo de naranja": [("Naranja", 3)]}
-SEED_ADICIONAL_INSUMO = {"Shot extra de espresso": ("Café en grano", 9), "Leche de almendras": ("Leche de almendras", 150),
-                         "Leche deslactosada": ("Leche deslactosada", 150), "Crema chantillí": ("Crema chantillí", 20),
-                         "Sirope de vainilla": ("Sirope de vainilla", 15), "Queso extra": ("Queso", 30)}
+@app.route("/auditoria")
+@login_required
+@admin_requerido
+def auditoria():
+    q, f = filtros_auditoria(request.args)
+    total = q.count()
+    paginas = max(1, math.ceil(total / POR_PAGINA_AUD))
+    pagina = min(max(request.args.get("pagina", 1, type=int), 1), paginas)
+    filas = q.offset((pagina - 1) * POR_PAGINA_AUD).limit(POR_PAGINA_AUD).all()
+    # Quiénes aparecen en el registro (incluye cuentas ya eliminadas)
+    quienes = db.session.query(Auditoria.usuario_id, db.func.max(Auditoria.usuario_nombre)) \
+        .filter(Auditoria.usuario_id.isnot(None)).group_by(Auditoria.usuario_id).all()
+    ahora = ahora_co()
+    ult24 = Auditoria.query.filter(Auditoria.fecha >= ahora - timedelta(hours=24))
+    resumen = {"hoy": Auditoria.query.filter(Auditoria.fecha >= inicio_hoy()).count(),
+               "fallidos": ult24.filter(Auditoria.accion == "Inicio de sesión fallido").count(),
+               "denegados": ult24.filter(Auditoria.modulo == "Seguridad").count()}
+    sin_pagina = {k: v for k, v in f.items() if v}
+    return render_template("auditoria.html", activo="auditoria", filas=filas, f=f, total=total, pagina=pagina,
+                           paginas=paginas, quienes=sorted(quienes, key=lambda x: (x[1] or "").lower()),
+                           modulos=MODULOS_AUDITORIA, resumen=resumen, sin_pagina=sin_pagina,
+                           alertas=ACCIONES_ALERTA, por_pagina=POR_PAGINA_AUD)
 
 
-def seed_inventario():
-    """Insumos y recetas de ejemplo. También corre en bases que ya tenían productos."""
-    if Insumo.query.first():
-        return
-    ins = {}
-    for nombre, unidad, stock, minimo, costo in SEED_INSUMOS:
-        ins[nombre] = Insumo(nombre=nombre, unidad=unidad, stock=stock, stock_minimo=minimo, costo_unitario=costo)
-        db.session.add(ins[nombre])
-    for prod, items in SEED_RECETAS.items():
-        p = Producto.query.filter_by(nombre=prod).first()
-        if p and not p.receta:
-            p.receta = [RecetaItem(insumo=ins[n], cantidad=c) for n, c in items]
-    for nombre, (insumo, cant) in SEED_ADICIONAL_INSUMO.items():
-        a = Adicional.query.filter_by(nombre=nombre).first()
-        if a and not a.insumo_id:
-            a.insumo, a.insumo_cantidad = ins[insumo], cant
-    for v in Variante.query.filter_by(nombre="Grande").all():
-        v.factor = 1.5
+def celda_csv(valor):
+    """Evita que Excel ejecute como fórmula un texto que empiece por = + - @ (inyección de fórmulas)."""
+    t = "" if valor is None else str(valor)
+    return "'" + t if t[:1] in ("=", "+", "-", "@", "\t", "\r") else t
+
+
+@app.get("/auditoria/exportar")
+@login_required
+@admin_requerido
+def exportar_auditoria():
+    import csv
+    q, f = filtros_auditoria(request.args)
+    filas = q.limit(LIMITE_EXPORTAR).all()
+    auditar("Auditoría exportada", "Seguridad", f"{len(filas)} registros" + (f" · filtros: {f}" if any(f.values()) else ""))
     db.session.commit()
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["Fecha", "Usuario", "Rol", "Módulo", "Acción", "Detalle", "IP"])
+    for a in filas:
+        w.writerow([a.fecha.strftime("%Y-%m-%d %H:%M:%S")] + [celda_csv(x) for x in
+                   (a.usuario_nombre or "(sin sesión)", a.usuario_rol, a.modulo, a.accion, a.detalle, a.ip)])
+    r = Response("\ufeff" + buf.getvalue(), mimetype="text/csv; charset=utf-8")  # BOM: Excel respeta las tildes
+    r.headers["Content-Disposition"] = f"attachment; filename=auditoria_{ahora_co():%Y%m%d_%H%M}.csv"
+    r.headers["Cache-Control"] = "no-store"
+    return r
 
 
+# ======================= DATOS INICIALES =======================
 def seed():
     if not Usuario.query.first():
         for nombre, usuario, clave, rol in [("Administrador", "admin", "admin123", ROL_ADMIN),
@@ -1703,46 +2015,10 @@ def seed():
             u = Usuario(nombre=nombre, usuario=usuario, rol=rol)
             u.set_clave(clave)
             db.session.add(u)
-    if not Categoria.query.first():
-        cats = {}
-        for i, (slug, nombre) in enumerate(SEED_CATS):
-            cats[slug] = Categoria(slug=slug, nombre=nombre, orden=i)
-            db.session.add(cats[slug])
-        for nombre, precio, slugs in SEED_ADICIONALES:
-            a = Adicional(nombre=nombre, precio=precio)
-            for sl in slugs:
-                cats[sl].adicionales.append(a)
-        for n, (nombre, precio, emoji, slug) in enumerate(SEED_PRODS, 1):
-            p = Producto(nombre=nombre, precio=precio, emoji=emoji, codigo=f"P{n:03d}", categoria=cats[slug])
-            if slug in SEED_VARIANTES and nombre != "Jugo de naranja":
-                p.variantes = [Variante(nombre=vn, extra=ve, orden=i) for i, (vn, ve) in enumerate(SEED_VARIANTES[slug])]
-            db.session.add(p)
-    db.session.commit()
-
-
-# Bebidas embotelladas: se venden por unidad, sin tamaños ni adicionales. Los precios y costos son de ejemplo:
-# ajústalos desde Productos e Inventario. (nombre, precio de venta, costo de compra, emoji)
-SEED_EMBOTELLADAS = [("Agua 600 ml", 3000, 1500, "💧"), ("Agua con gas 600 ml", 3500, 1800, "🫧"),
-                     ("Gatorade", 5500, 3500, "⚡"), ("Speed Max", 4000, 2500, "⚡"),
-                     ("Coca-Cola personal", 4500, 2800, "🥤"), ("Gaseosa Postobón", 4000, 2400, "🥤"),
-                     ("Jugo Hit", 4000, 2300, "🧃"), ("Té Hatsu", 4500, 2800, "🍵")]
-
-
-def seed_embotelladas():
-    """Agrega la categoría de bebidas embotelladas con un insumo por cada una (1 und por venta).
-    Solo actúa si la categoría no existe, así que no vuelve a tocar nada después y sirve también en bases ya en uso."""
-    slug = "bebidas-embotelladas"
-    if Categoria.query.filter_by(slug=slug).first():
-        return
-    cat = Categoria(slug=slug, nombre="Bebidas embotelladas", orden=Categoria.query.count())
-    db.session.add(cat)
-    n = Producto.query.filter(Producto.codigo.like("B%")).count()
-    for nombre, precio, costo, emoji in SEED_EMBOTELLADAS:
-        ins = Insumo.query.filter_by(nombre=nombre).first() or Insumo(
-            nombre=nombre, unidad="und", stock=0, stock_minimo=6, costo_unitario=costo)
-        n += 1
-        db.session.add(Producto(nombre=nombre, precio=precio, emoji=emoji, codigo=f"B{n:03d}", categoria=cat,
-                                receta=[RecetaItem(insumo=ins, cantidad=1)]))
+    db.session.flush()
+    if not Categoria.query.first():  # solo categorías vacías: los productos los registra el administrador
+        for orden, (slug, nombre) in enumerate([("cafe", "Café"), ("bebidas", "Bebidas"), ("comida", "Comida")]):
+            db.session.add(Categoria(slug=slug, nombre=nombre, orden=orden))
     db.session.commit()
 
 
@@ -1752,10 +2028,15 @@ def preparar_base():
     tablas = inspect(db.engine).get_table_names()
     if "usuarios" in tablas and "alembic_version" not in tablas:
         stamp(revision="0001_inicial")
+    elif "alembic_version" in tablas:
+        # La base puede venir marcada con la migración 0007 anterior (la del catálogo), que ya no existe
+        with db.engine.connect() as con:
+            version = con.execute(text("SELECT version_num FROM alembic_version")).scalar()
+        conocidas = {r.revision for r in ScriptDirectory.from_config(migrate.get_config()).walk_revisions()}
+        if version and version.startswith("0007") and version not in conocidas:
+            stamp(revision="0006_auditoria", purge=True)
     migrar()
     seed()
-    seed_inventario()
-    seed_embotelladas()
 
 
 with app.app_context():

@@ -3,7 +3,7 @@
 //  - Nada de /api/ ni de formularios (POST) pasa por aquí: siempre van directo al servidor.
 //  - Las páginas (HTML) NO se guardan: traen datos de ventas, caja y usuarios y no deben quedar en el equipo.
 //  - Sin internet solo se muestra /offline: por ahora no se pueden registrar ventas sin conexión.
-const VERSION = "bcoffe-v2";            // súbelo (v2, v3…) si cambias este archivo
+const VERSION = "bcoffe-v3";            // súbelo (v2, v3…) si cambias este archivo
 const ESTATICOS = VERSION + "-estaticos";
 const IMAGENES = VERSION + "-imagenes";
 const PRECARGA = ["/offline", "/static/css/pos.css", "/static/css/glass.css", "/static/js/pwa.js", "/static/js/glass.js",

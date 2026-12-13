@@ -19,20 +19,33 @@ function detalleLinea(l) {
   const v = prod(l.id).variantes.find(x => x.id == l.variante);
   return [v && v.nombre, ...l.adicionales.map(a => "+ " + adicionales[a].nombre)].filter(Boolean).join(", ");
 }
-// Con stock controlado no se puede pedir más de lo que hay (el servidor lo vuelve a verificar al cobrar)
-function sinCupo(id, extra = 1) {
-  const p = prod(id);
-  if (!p || p.stock == null) return false;
-  const pedido = cart.filter(l => l.id == id).reduce((t, l) => t + l.cantidad, 0);
-  if (pedido + extra <= p.stock) return false;
-  toast(p.stock <= 0 ? p.nombre + " está agotado" : "De " + p.nombre + " solo quedan " + p.stock);
+// Cuántas unidades se pueden vender de un producto: el menor entre su stock propio (si lo controla) y lo que alcanza
+// con los insumos de su receta. null = sin límite conocido. El servidor lo vuelve a verificar al cobrar.
+const porOpcion = p => p.stock != null && p.variantes.length > 0; // cada sabor o tamaño lleva su propio stock
+function cupo(p, variante) {
+  let stock = p.stock;
+  if (porOpcion(p)) {
+    const v = p.variantes.find(x => x.id == variante);
+    stock = v ? v.stock : p.variantes.reduce((t, x) => t + Math.max(0, x.stock), 0);
+  }
+  const l = [stock, p.disponible].filter(x => x != null);
+  return l.length ? Math.min(...l) : null;
+}
+function sinCupo(id, extra = 1, variante = null) {
+  const p = prod(id), c = p && cupo(p, variante);
+  if (c == null) return false;
+  const v = porOpcion(p) && p.variantes.find(x => x.id == variante);
+  const pedido = cart.filter(l => l.id == id && (!v || l.variante == v.id)).reduce((t, l) => t + l.cantidad, 0);
+  if (pedido + extra <= c) return false;
+  const nombre = p.nombre + (v ? " " + v.nombre : "");
+  toast(c <= 0 ? nombre + " está agotado" : "De " + nombre + " solo alcanza para " + c);
   return true;
 }
 async function refrescarStock() {
   try { productos = (await api("/api/catalogo")).productos; grid(); } catch (e) { /* se actualizará en la próxima carga */ }
 }
 function agregar(id, variante = null, adds = [], cantidad = 1) {
-  if (sinCupo(id, cantidad)) return;
+  if (sinCupo(id, cantidad, variante)) return;
   adds = [...adds].sort((a, b) => a - b);
   const igual = cart.find(l => l.id == id && l.variante == variante && l.adicionales.join() == adds.join());
   if (igual) igual.cantidad += cantidad;
@@ -67,18 +80,20 @@ function tabs() {
   $("tabs").innerHTML = all.map(c => `<button class="${c.slug == cat ? "on" : ""}" data-k="${c.slug}">${esc(c.nombre)}</button>`).join("");
 }
 function etiquetaStock(p) {
-  if (p.stock == null) return "";
-  if (p.stock <= 0) return '<span class="stk agotado">Agotado</span>';
-  return p.stock <= p.stock_minimo ? `<span class="stk bajo">Quedan ${p.stock}</span>` : "";
+  const c = cupo(p);
+  if (c == null) return "";
+  if (c <= 0) return '<span class="stk agotado">Agotado</span>';
+  const bajo = porOpcion(p) ? p.variantes.some(v => v.stock <= v.stock_minimo) : p.stock != null ? p.stock <= p.stock_minimo : c <= 5;
+  return bajo ? `<span class="stk bajo">${porOpcion(p) ? "Pocos" : "Quedan " + c}</span>` : "";
 }
 function grid() {
   const s = $("q").value.toLowerCase();
   const lista = productos.filter(p => (cat == "all" || p.categoria == cat) &&
     (p.nombre.toLowerCase().includes(s) || p.codigo.toLowerCase().includes(s)));
   $("grid").innerHTML = lista.map(p => `
-    <button class="p${p.stock != null && p.stock <= 0 ? " agot" : ""}" data-i="${p.id}" aria-label="Agregar ${esc(p.nombre)}">
+    <button class="p${cupo(p) != null && cupo(p) <= 0 ? " agot" : ""}" data-i="${p.id}" aria-label="Agregar ${esc(p.nombre)}">
       <div class="img">${p.imagen ? `<img src="${p.imagen}" alt="" loading="lazy">` : p.emoji}</div><div class="n">${esc(p.nombre)}</div>
-      <div class="pr">${p.variantes.length ? "desde " : ""}${f(p.precio)}</div><span class="plus">+</span>${etiquetaStock(p)}
+      <div class="pr">${p.variantes.some(v => v.extra) ? "desde " : ""}${f(p.precio)}</div><span class="plus">+</span>${etiquetaStock(p)}
     </button>`).join("") || '<p class="empty">Ningún producto coincide con la búsqueda.</p>';
 }
 
@@ -116,10 +131,13 @@ function limpiar() { cart = []; disc = 0; note = ""; tipo = "Mesa"; suspendidoId
 
 // ===== Elegir tamaño y adicionales =====
 function opciones(p) {
-  let variante = p.variantes.length ? p.variantes[0].id : null, adds = new Set(), cantidad = 1;
+  const primera = p.variantes.find(v => !porOpcion(p) || v.stock > 0) || p.variantes[0];
+  const nota = v => porOpcion(p) ? (v.stock > 0 ? "Quedan " + v.stock : "Agotado") + (v.extra ? " · + " + f(v.extra) : "")
+    : v.extra ? "+ " + f(v.extra) : "Incluido";
+  let variante = primera ? primera.id : null, adds = new Set(), cantidad = 1;
   modal(`<h3>${p.imagen ? `<img class="mimg" src="${p.imagen}" alt="">` : p.emoji + " "}${esc(p.nombre)}</h3>
-    ${p.variantes.length ? `<h4>Tamaño</h4><div class="chips" id="cv">${p.variantes.map(v =>
-      `<button data-v="${v.id}">${esc(v.nombre)}<small>${v.extra ? "+ " + f(v.extra) : "Incluido"}</small></button>`).join("")}</div>` : ""}
+    ${p.variantes.length ? `<h4>${esc(p.opcion)}</h4><div class="chips" id="cv">${p.variantes.map(v =>
+      `<button data-v="${v.id}"${porOpcion(p) && v.stock <= 0 ? " disabled" : ""}>${esc(v.nombre)}<small>${nota(v)}</small></button>`).join("")}</div>` : ""}
     ${p.adicionales.length ? `<h4>Adicionales</h4><div class="chips" id="ca">${p.adicionales.map(a =>
       `<button data-a="${a}">${esc(adicionales[a].nombre)}<small>+ ${f(adicionales[a].precio)}</small></button>`).join("")}</div>` : ""}
     <div class="qbox"><button id="qm" aria-label="Menos">−</button><b id="qv">1</b><button id="qp" aria-label="Más">+</button></div>
@@ -150,7 +168,7 @@ $("grid").onclick = e => {
 };
 $("items").onclick = e => {
   const a = e.target.dataset.a, d = e.target.dataset.d;
-  if (a && !sinCupo(cart[a].id)) cart[a].cantidad++;
+  if (a && !sinCupo(cart[a].id, 1, cart[a].variante)) cart[a].cantidad++;
   if (d && --cart[d].cantidad <= 0) cart.splice(d, 1);
   render();
 };
@@ -307,7 +325,7 @@ async function cobrar(pagos) {
     if (d.metas_logradas && d.metas_logradas.length) setTimeout(() => felicitar(d.metas_logradas, d.usuario_id), 600);
   } catch (e) {
     if (e.message != "sesión") toast(e.message == "Failed to fetch" ? "Sin conexión con el servidor. El pago no se registró." : e.message);
-    if (e.message.startsWith("Sin stock")) { cerrar(); refrescarStock(); }  // la orden se queda armada para que el cajero la ajuste
+    if (e.message.startsWith("Sin stock") || e.message.startsWith("Sin inventario")) { cerrar(); refrescarStock(); }  // la orden se queda armada para que el cajero la ajuste
     if ($("cf")) $("cf").disabled = false;
   }
 }

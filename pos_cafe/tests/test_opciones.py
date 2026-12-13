@@ -1,0 +1,104 @@
+"""Sabores de un mismo producto, cada uno con su stock."""
+import os
+import sys
+import tempfile
+import unittest
+
+os.environ.setdefault("DATABASE_URL", "sqlite:///" + os.path.join(tempfile.mkdtemp(), "opciones.db"))
+os.environ.pop("RENDER", None)
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import app as pos  # noqa: E402
+import datos  # noqa: E402
+
+datos.cargar(pos)
+db = pos.db
+
+
+class TestSabores(unittest.TestCase):
+    def setUp(self):
+        self.c = pos.app.test_client()
+        self.c.post("/login", data={"usuario": "admin", "clave": "admin123"})
+        self.c.post("/caja/abrir", data={"fondo": "0"})
+        with pos.app.app_context():
+            self.cat = pos.Categoria.query.filter_by(slug="bebidas").one().id
+        self.nombre = "Gatorade " + self.id()[-30:]
+        self.guardar("/productos/nuevo", [("", "Tropical", 5), ("", "Menta", 2)])
+        with pos.app.app_context():
+            p = pos.Producto.query.filter_by(nombre=self.nombre).one()
+            self.pid = p.id
+            self.tropical, self.menta = [v.id for v in p.variantes]
+
+    def tearDown(self):
+        with pos.app.app_context():  # la base se comparte con las otras pruebas
+            pos.db.session.get(pos.Producto, self.pid).activo = False
+            pos.db.session.get(pos.Producto, self.pid).controla_stock = False
+            pos.db.session.commit()
+
+    def guardar(self, url, filas):
+        return self.c.post(url, data={
+            "nombre": self.nombre, "precio": "4000", "categoria": str(self.cat), "activo": "on", "opcion": "Sabor",
+            "controla_stock": "on", "stock": "0", "stock_minimo": "0", "var_id": [str(f[0]) for f in filas], "var_nombre": [f[1] for f in filas],
+            "var_stock": [str(f[2]) for f in filas], "var_minimo": ["1"] * len(filas),
+            "var_extra": ["0"] * len(filas), "var_factor": ["1"] * len(filas)})
+
+    def stocks(self):
+        with pos.app.app_context():
+            p = db.session.get(pos.Producto, self.pid)
+            return p.stock, {v.nombre: v.stock for v in p.variantes}
+
+    def vender(self, sabor, cantidad):
+        return self.c.post("/api/ventas", json={"items": [{"id": self.pid, "variante": sabor, "cantidad": cantidad}],
+                                                "metodo_pago": "Tarjeta"})
+
+    def test_cada_sabor_cuenta_aparte_y_la_anulacion_devuelve(self):
+        self.assertEqual(self.stocks(), (7, {"Tropical": 5, "Menta": 2}))
+        r = self.vender(self.menta, 3)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("Menta: solo quedan 2", r.get_json()["error"])
+        ticket = self.vender(self.menta, 2).get_json()["ticket"]
+        self.assertEqual(self.stocks(), (5, {"Tropical": 5, "Menta": 0}))
+        self.c.post(f"/api/pedidos/{ticket}/estado", json={"estado": "Cancelado"})
+        self.assertEqual(self.stocks(), (7, {"Tropical": 5, "Menta": 2}))
+
+    def test_editar_conserva_ids_y_quitar_un_sabor_ajusta_el_total(self):
+        self.guardar(f"/productos/{self.pid}", [(self.tropical, "Tropical", 8)])
+        self.assertEqual(self.stocks(), (8, {"Tropical": 8}))
+        with pos.app.app_context():
+            self.assertEqual(db.session.get(pos.Producto, self.pid).variantes[0].id, self.tropical)
+
+    def test_movimiento_de_inventario_y_paginas(self):
+        self.c.post("/inventario/producto", data={"producto": f"{self.pid}:{self.menta}", "tipo": "Entrada",
+                                                  "cantidad": "10"})
+        self.assertEqual(self.stocks(), (17, {"Tropical": 5, "Menta": 12}))
+        for url in ["/inventario", "/productos", f"/productos/{self.pid}", "/api/dashboard", "/api/catalogo"]:
+            self.assertEqual(self.c.get(url).status_code, 200, url)
+
+
+class TestPermisoInventario(unittest.TestCase):
+    def test_la_recepcionista_crea_insumos_y_registra_movimientos(self):
+        c = pos.app.test_client()
+        c.post("/login", data={"usuario": "carlos", "clave": "cajero123"})
+        c.post("/inventario/insumo", data={"nombre": "Vasos prueba", "unidad": "und", "stock_minimo": "5",
+                                           "costo_unitario": "100", "stock_inicial": "20"})
+        with pos.app.app_context():
+            i = pos.Insumo.query.filter_by(nombre="Vasos prueba").one()
+            self.assertEqual(i.stock, 20)
+        self.assertIn(b"Registrar en inventario", c.get("/inventario").data)
+        self.assertEqual(c.get("/productos").status_code, 403)  # precios y productos siguen siendo del administrador
+
+    def test_registrar_en_inventario_para_vender_crea_el_producto(self):
+        c = pos.app.test_client()
+        c.post("/login", data={"usuario": "carlos", "clave": "cajero123"})
+        with pos.app.app_context():
+            cat = pos.Categoria.query.filter_by(slug="bebidas").one().id
+        c.post("/inventario/insumo", data={"nombre": "Hit prueba", "vender": "on", "precio": "3000",
+               "categoria": str(cat), "stock_minimo": "1", "sabor": ["Mora", "Mango"], "sabor_stock": ["4", "6"]})
+        with pos.app.app_context():
+            p = pos.Producto.query.filter_by(nombre="Hit prueba").one()
+            self.assertEqual((p.precio, p.stock, [v.stock for v in p.variantes]), (3000, 10, [4, 6]))
+            self.assertIsNone(pos.Insumo.query.filter_by(nombre="Hit prueba").first())
+            pid, p.activo, p.controla_stock = p.id, False, False
+            pos.db.session.commit()
+        self.assertEqual(c.get("/productos/nuevo").status_code, 200)
+        self.assertEqual(c.get(f"/productos/{pid}").status_code, 403)

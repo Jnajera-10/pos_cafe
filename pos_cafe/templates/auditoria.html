@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block titulo %}Auditoría{% endblock %}
+{% block contenido %}
+<section class="page">
+  <div class="aud-resumen ancho2">
+    <div class="card"><small class="mut">Eventos hoy</small><b>{{ resumen.hoy }}</b></div>
+    <div class="card {{ 'alerta' if resumen.fallidos }}"><small class="mut">Inicios fallidos (24 h)</small><b>{{ resumen.fallidos }}</b></div>
+    <div class="card {{ 'alerta' if resumen.denegados }}"><small class="mut">Accesos denegados (24 h)</small><b>{{ resumen.denegados }}</b></div>
+  </div>
+
+  <div class="card ancho2">
+    <h2>Auditoría</h2>
+    <p class="mut">Quién hizo qué y cuándo. Es un registro de solo lectura: nadie puede editarlo ni borrarlo desde la aplicación, y solo los administradores lo ven.</p>
+    <form method="get" class="filtros-eq" action="{{ url_for('auditoria') }}">
+      <div><label for="a-desde">Desde</label><input class="in" type="date" id="a-desde" name="desde" value="{{ f.desde }}"></div>
+      <div><label for="a-hasta">Hasta</label><input class="in" type="date" id="a-hasta" name="hasta" value="{{ f.hasta }}"></div>
+      <div><label for="a-usu">Usuario</label>
+        <select class="in" id="a-usu" name="usuario"><option value="">Todos</option>
+          {% for uid, nombre in quienes %}<option value="{{ uid }}" {{ 'selected' if f.usuario == uid|string }}>{{ nombre }}</option>{% endfor %}
+        </select></div>
+      <div><label for="a-mod">Módulo</label>
+        <select class="in" id="a-mod" name="modulo"><option value="">Todos</option>
+          {% for m in modulos %}<option {{ 'selected' if f.modulo == m }}>{{ m }}</option>{% endfor %}
+        </select></div>
+      <div style="flex:1;min-width:170px"><label for="a-q">Buscar</label><input class="in" id="a-q" name="q" value="{{ f.q }}" placeholder="Ticket, producto, usuario…" maxlength="80" style="width:100%"></div>
+      <div class="acc-fila" style="align-self:flex-end">
+        <button class="btn" style="margin:0">Filtrar</button>
+        <a class="btn gris" style="margin:0" href="{{ url_for('auditoria') }}">Limpiar</a>
+        <a class="btn gris" style="margin:0" href="{{ url_for('exportar_auditoria', **sin_pagina) }}" title="Descarga los registros filtrados (máx. 10.000) para Excel">⬇ CSV</a>
+      </div>
+    </form>
+  </div>
+
+  <div class="card ancho2">
+    <div class="scroll"><table class="tabla-aud">
+      <thead><tr><th>Fecha y hora</th><th>Usuario</th><th>Módulo</th><th>Acción</th><th>Detalle</th><th>IP</th></tr></thead>
+      <tbody>
+      {% for a in filas %}
+      {% set alerta = alertas|select('in', a.accion|lower)|list|length > 0 %}
+      <tr>
+        <td class="nowrap">{{ a.fecha.strftime('%d/%m/%Y') }} <span class="mut">{{ a.fecha.strftime('%I:%M:%S %p') }}</span></td>
+        <td>{% if a.usuario_nombre %}{{ a.usuario_nombre }} <span class="rol-chip {{ 'admin' if a.usuario_rol == 'Administrador' }}">{{ a.usuario_rol }}</span>
+            {% else %}<span class="mut">Sin sesión</span>{% endif %}</td>
+        <td><span class="etiqueta gris">{{ a.modulo }}</span></td>
+        <td><span class="{{ 'aud-alerta' if alerta }}">{{ a.accion }}</span></td>
+        <td>{{ a.detalle or '' }}</td>
+        <td class="mut nowrap">{{ a.ip or '' }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="6" class="mut">No hay registros con estos filtros.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+    <div class="paginado">
+      <span class="mut">{{ total }} registro{{ '' if total == 1 else 's' }} · página {{ pagina }} de {{ paginas }}</span>
+      {% if pagina > 1 %}<a class="mini" href="{{ url_for('auditoria', pagina=pagina-1, **sin_pagina) }}">← Anterior</a>{% endif %}
+      {% if pagina < paginas %}<a class="mini" href="{{ url_for('auditoria', pagina=pagina+1, **sin_pagina) }}">Siguiente →</a>{% endif %}
+    </div>
+  </div>
+</section>
+{% endblock %}

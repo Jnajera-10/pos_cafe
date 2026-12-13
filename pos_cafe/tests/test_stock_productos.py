@@ -13,8 +13,21 @@ os.environ.pop("RENDER", None)
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import app as pos  # noqa: E402
+import datos  # noqa: E402
 
+
+datos.cargar(pos)
 db = pos.db
+
+
+def producto_de_prueba(n):
+    """Producto sin tamaños ni receta (la receta se probaría con insumos, no con el stock propio)."""
+    p = pos.Producto.query.filter_by(nombre=f"Producto de prueba {n}").first()
+    if not p:
+        p = pos.Producto(nombre=f"Producto de prueba {n}", precio=5000, categoria=pos.Categoria.query.first(), codigo=f"T00{n}")
+        db.session.add(p)
+        db.session.commit()
+    return p
 
 
 def cliente(usuario, clave):
@@ -33,8 +46,8 @@ class TestStockProductos(unittest.TestCase):
             for m in (pos.MovimientoProducto, pos.MovimientoInventario, pos.PagoVenta, pos.VentaDetalle, pos.Venta,
                       pos.MovimientoCaja, pos.CajaSesion):
                 m.query.delete()
-            q = pos.Producto.query.filter(~pos.Producto.variantes.any(), ~pos.Producto.receta.any()).first() \
-                or pos.Producto.query.filter(~pos.Producto.variantes.any()).first()
+            pos.Insumo.query.update({"stock": 1_000_000})
+            q = producto_de_prueba(1)
             q.controla_stock, q.stock, q.stock_minimo = True, 10, 3
             db.session.commit()
             self.pid = q.id
@@ -102,10 +115,7 @@ class TestStockProductos(unittest.TestCase):
 
     def test_una_orden_con_un_producto_agotado_no_registra_nada_de_las_demas_lineas(self):
         with pos.app.app_context():
-            otro = pos.Producto.query.filter(pos.Producto.id != self.pid, ~pos.Producto.variantes.any(),
-                                             ~pos.Producto.receta.any()).first()
-            otro = otro or pos.Producto.query.filter(pos.Producto.id != self.pid, ~pos.Producto.variantes.any()).first()
-            otro_id = otro.id
+            otro_id = producto_de_prueba(2).id
         cuerpo = {"items": [{"id": otro_id, "cantidad": 1}, {"id": self.pid, "cantidad": 99}],
                   "metodo_pago": "Tarjeta", "tipo": "Mesa"}
         self.assertEqual(self.admin.post("/api/ventas", json=cuerpo).status_code, 400)
@@ -129,7 +139,7 @@ class TestStockProductos(unittest.TestCase):
 
     def test_producto_sin_control_no_se_toca(self):
         with pos.app.app_context():
-            q = pos.Producto.query.filter(pos.Producto.id != self.pid, ~pos.Producto.variantes.any()).first()
+            q = producto_de_prueba(2)
             otro = q.id
             self.assertFalse(q.controla_stock)
         self.admin.post("/api/ventas", json={"items": [{"id": otro, "cantidad": 2}], "metodo_pago": "Tarjeta", "tipo": "Mesa"})
@@ -139,7 +149,7 @@ class TestStockProductos(unittest.TestCase):
 
     def test_formulario_activa_el_control_y_edita_el_conteo(self):
         with pos.app.app_context():
-            q = pos.Producto.query.filter(pos.Producto.id != self.pid, ~pos.Producto.variantes.any()).first()
+            q = producto_de_prueba(2)
             otro, cat = q.id, q.categoria_id
             base = {"nombre": q.nombre, "precio": q.precio, "categoria": cat, "activo": "on"}
         r = self.admin.post(f"/productos/{otro}", data={**base, "controla_stock": "on", "stock": "12", "stock_minimo": "4"})
