@@ -63,7 +63,7 @@ PERMISOS = {
     ROL_ADMIN: ["Acceso completo al sistema", "Gestiona usuarios, roles y objetivos de venta",
                 "Ve las ventas y estadísticas de todo el equipo", "Anula pedidos y administra productos e inventario",
                 "Consulta la auditoría: quién hizo qué y cuándo (solo administradores)"],
-    ROL_RECEPCIONISTA: ["Vende en el punto de venta, caja, pedidos, cocina e inventario", "Registra productos nuevos con su precio",
+    ROL_RECEPCIONISTA: ["Vende en el punto de venta, caja, pedidos, cocina e inventario", "Registra y edita productos y sus precios",
                         "Ve solo sus propias ventas, estadísticas e historial", "Consulta su objetivo y su avance",
                         "No ve ventas ni datos de otros empleados"],
 }
@@ -1112,7 +1112,6 @@ def numero(valor, defecto=0.0):
 
 @app.route("/productos")
 @login_required
-@admin_requerido
 def productos():
     cats = Categoria.query.order_by(Categoria.orden).all()
     lista = Producto.query.join(Categoria).order_by(Categoria.orden, Producto.nombre).all()
@@ -1159,8 +1158,6 @@ def archivo_muy_grande(_):
 @app.route("/productos/<int:pid>", methods=["GET", "POST"])
 @login_required
 def producto_form(pid=None):
-    if pid and not current_user.es_admin:  # el equipo registra productos nuevos; cambiarlos es del administrador
-        abort(403)
     p = db.get_or_404(Producto, pid) if pid else Producto(activo=True)
     cats = Categoria.query.order_by(Categoria.orden).all()
     insumos = Insumo.query.filter_by(activo=True).order_by(Insumo.nombre).all()
@@ -1270,7 +1267,7 @@ def producto_form(pid=None):
             auditar("Producto editado", "Productos", f"{antes['nombre']}: " + ("; ".join(cambios) or "receta, opciones o stock"))
         db.session.commit()
         flash(f"Producto {p.nombre} guardado.", "ok")
-        return redirect(url_for("productos" if current_user.es_admin else "inventario"))
+        return redirect(url_for("productos"))
     return render_template("producto_form.html", activo="productos", p=p, categorias=cats, insumos=insumos)
 
 

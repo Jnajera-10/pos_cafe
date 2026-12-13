@@ -85,7 +85,8 @@ class TestPermisoInventario(unittest.TestCase):
             i = pos.Insumo.query.filter_by(nombre="Vasos prueba").one()
             self.assertEqual(i.stock, 20)
         self.assertIn(b"Registrar en inventario", c.get("/inventario").data)
-        self.assertEqual(c.get("/productos").status_code, 403)  # precios y productos siguen siendo del administrador
+        self.assertEqual(c.get("/productos").status_code, 200)
+        self.assertNotIn(b"Guardar adicional", c.get("/productos").data)
 
     def test_registrar_en_inventario_para_vender_crea_el_producto(self):
         c = pos.app.test_client()
@@ -101,4 +102,8 @@ class TestPermisoInventario(unittest.TestCase):
             pid, p.activo, p.controla_stock = p.id, False, False
             pos.db.session.commit()
         self.assertEqual(c.get("/productos/nuevo").status_code, 200)
-        self.assertEqual(c.get(f"/productos/{pid}").status_code, 403)
+        r = c.post(f"/productos/{pid}", data={"nombre": "Hit prueba", "precio": "3500", "categoria": str(cat), "stock": "0",
+                                             "stock_minimo": "0"})
+        self.assertEqual(r.status_code, 302)
+        with pos.app.app_context():
+            self.assertEqual(pos.db.session.get(pos.Producto, pid).precio, 3500)

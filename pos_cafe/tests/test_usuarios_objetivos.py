@@ -71,7 +71,7 @@ class Base(unittest.TestCase):
 class TestPermisos(Base):
     def test_recepcionista_no_entra_a_paginas_ni_apis_de_administrador(self):
         otro = self.ids["ana"]
-        for url in ["/equipo", "/objetivos", "/usuarios", "/dashboard", "/productos", f"/equipo/{otro}"]:
+        for url in ["/equipo", "/objetivos", "/usuarios", "/dashboard", f"/equipo/{otro}"]:
             self.assertEqual(self.carlos.get(url).status_code, 403, url)
         for url in ["/api/equipo", f"/api/equipo/{otro}/rendimiento", f"/api/equipo/{otro}/ventas",
                     "/api/objetivos/cumplimiento", "/api/objetivos/1/historial", "/api/dashboard"]:
