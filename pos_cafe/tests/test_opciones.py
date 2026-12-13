@@ -107,3 +107,21 @@ class TestPermisoInventario(unittest.TestCase):
         self.assertEqual(r.status_code, 302)
         with pos.app.app_context():
             self.assertEqual(pos.db.session.get(pos.Producto, pid).precio, 3500)
+
+    def test_un_solo_formulario_mueve_productos_y_sabores(self):
+        c = pos.app.test_client()
+        c.post("/login", data={"usuario": "carlos", "clave": "cajero123"})
+        with pos.app.app_context():
+            p = pos.Producto(nombre="Jugo prueba", precio=0, activo=False, controla_stock=True, stock=0,
+                             categoria=pos.Categoria.query.first(), variantes=[pos.Variante(nombre="Mora", stock=0)])
+            pos.db.session.add(p)
+            pos.db.session.commit()
+            pid, vid = p.id, p.variantes[0].id
+        self.assertIn(f'value="{pid}:{vid}"'.encode(), c.get("/inventario").data)
+        for tipo, cant, queda in [("Entrada", "10", 10), ("Merma", "2", 8), ("Ajuste", "5", 5)]:
+            c.post("/inventario/movimiento", data={"item": f"{pid}:{vid}", "tipo": tipo, "cantidad": cant})
+            with pos.app.app_context():
+                self.assertEqual(pos.db.session.get(pos.Variante, vid).stock, queda, tipo)
+        with pos.app.app_context():
+            pos.db.session.get(pos.Producto, pid).controla_stock = False
+            pos.db.session.commit()

@@ -51,7 +51,7 @@
     <h2>Stock del producto</h2>
     <p class="mut" id="por-opcion" hidden>Escribe las unidades de cada uno en la lista de arriba.</p>
     <p class="mut">Alternativa a la receta para algo que se vende tal cual y no quieres llevar como insumo. Un producto usa receta o stock propio, no los dos: con receta el inventario ya se controla por los insumos.</p>
-    <label class="chk"><input type="checkbox" name="controla_stock" id="cs" {{ 'checked' if p.controla_stock }}> Controlar el stock de este producto</label>
+    <label class="chk"><input type="checkbox" name="controla_stock" id="cs" {{ 'checked' if p.controla_stock or (not p.id and not p.receta) }}> Controlar el stock de este producto</label>
     <div class="dos" id="cs-campos">
       <div><label for="st">{{ 'Unidades que hay ahora (conteo real)' if p.id else 'Unidades iniciales' }}</label><input class="in" id="st" name="stock" type="number" min="0" step="1" value="{{ p.stock or 0 }}"></div>
       <div><label for="sm">Avisar cuando queden</label><input class="in" id="sm" name="stock_minimo" type="number" min="0" step="1" value="{{ p.stock_minimo or 0 }}"></div>

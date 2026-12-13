@@ -38,25 +38,14 @@
     {% else %}<p class="mut">Activa «Controlar el stock de este producto» al editarlo en Productos y aparecerá aquí.</p>{% endif %}
   </div>
 
-  {% if prods %}
-  <form method="post" action="{{ url_for('movimiento_producto') }}" class="card">
-    <h2>Movimiento de un producto</h2>
-    <p class="mut">Entrada: llegaron unidades. Merma: se dañó o venció. Ajuste: escribe lo que contaste y el sistema corrige la diferencia.</p>
-    <label for="pp">Producto</label>
-    <select class="in" id="pp" name="producto" required>{% for q in prods %}<option value="{{ q.valor }}">{{ q.nombre }}</option>{% endfor %}</select>
-    <label for="pt">Tipo</label>
-    <select class="in" id="pt" name="tipo">{% for t in tipos %}<option>{{ t }}</option>{% endfor %}</select>
-    <label for="pc">Unidades</label><input class="in" id="pc" name="cantidad" type="number" min="0" step="1" required>
-    <label for="pn">Nota</label><input class="in" id="pn" name="nota" placeholder="Ej: factura 123, venció…">
-    <button class="btn">Registrar</button>
-  </form>
-  {% endif %}
-
   <form method="post" action="{{ url_for('movimiento_inventario') }}" class="card">
     <h2>Registrar movimiento</h2>
     <p class="mut">Entrada: compras. Merma: lo que se dañó o se botó. Ajuste: escribe lo que contaste y el sistema corrige la diferencia.</p>
-    <label for="mi">Insumo</label>
-    <select class="in" id="mi" name="insumo" required>{% for i in insumos %}<option value="{{ i.id }}">{{ i.nombre }} ({{ i.unidad }})</option>{% endfor %}</select>
+    <label for="mi">Producto o insumo</label>
+    <select class="in" id="mi" name="item" required>
+      {% if prods %}<optgroup label="Productos">{% for q in prods %}<option value="{{ q.valor }}">{{ q.nombre }} (hay {{ q.stock }})</option>{% endfor %}</optgroup>{% endif %}
+      {% if insumos %}<optgroup label="Insumos">{% for i in insumos %}<option value="insumo:{{ i.id }}">{{ i.nombre }} ({{ i.unidad }})</option>{% endfor %}</optgroup>{% endif %}
+    </select>
     <label for="mt">Tipo</label>
     <select class="in" id="mt" name="tipo">{% for t in tipos %}<option>{{ t }}</option>{% endfor %}</select>
     <label for="mc" id="mcl">Cantidad</label><input class="in" id="mc" name="cantidad" type="number" min="0" step="any" required>
@@ -122,10 +111,10 @@
 <script>
   const tipo = document.getElementById("mt");
   const pintar = () => {
-    document.getElementById("costo").hidden = tipo.value != "Entrada";
+    document.getElementById("costo").hidden = tipo.value != "Entrada" || !mi.value.startsWith("insumo:");
     document.getElementById("mcl").textContent = tipo.value == "Ajuste" ? "Cantidad contada (lo que hay realmente)" : "Cantidad";
   };
-  tipo.onchange = pintar; pintar();
+  tipo.onchange = pintar; mi.onchange = pintar; pintar();
   const modoVenta = () => {
     const si = vd.checked, hay = [...document.querySelectorAll("[name=sabor]")].some(i => i.value.trim());
     venta.hidden = !si;

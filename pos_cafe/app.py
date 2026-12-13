@@ -1344,7 +1344,7 @@ def inventario():
 @login_required
 def movimiento_producto():
     f = request.form
-    pid, _, vid = f.get("producto", "").partition(":")  # "producto" o "producto:sabor"
+    pid, _, vid = (f.get("producto") or f.get("item", "")).partition(":")  # "producto" o "producto:sabor"
     q = db.session.get(Producto, int(pid)) if pid.isdigit() else None
     var = next((v for v in q.variantes if str(v.id) == vid), None) if q else None
     tipo, cant = f.get("tipo"), numero(f.get("cantidad"))
@@ -1434,7 +1434,10 @@ def guardar_insumo():
 @login_required
 def movimiento_inventario():
     f = request.form
-    i = db.session.get(Insumo, int(f.get("insumo") or 0))
+    item = f.get("item", "")  # el formulario único manda "insumo:ID" o un producto
+    if item and not item.startswith("insumo:"):
+        return movimiento_producto()
+    i = db.session.get(Insumo, int(item.removeprefix("insumo:") or f.get("insumo") or 0))
     tipo, cant = f.get("tipo"), numero(f.get("cantidad"))
     if not i or tipo not in TIPOS_INV or cant is None or (tipo != "Ajuste" and cant <= 0) or (tipo == "Ajuste" and cant < 0):
         flash("Revisa el insumo, el tipo y la cantidad.", "error")
