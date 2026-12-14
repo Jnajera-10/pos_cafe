@@ -50,6 +50,7 @@ login_manager.login_view = "login"
 login_manager.login_message = "Inicia sesión para continuar."
 
 IVA = 0.19
+DESCUENTO_MAX_RECEPCION = 10  # % que puede aplicar una recepcionista; el administrador, hasta 100
 METODOS = ["Efectivo", "Tarjeta", "Nequi", "Daviplata", "Transferencia", "Pago mixto"]
 TIPOS = ["Mesa", "Para llevar", "Domicilio"]
 LLEVAR = ("Para llevar", "Domicilio")  # en estos pedidos también se gasta el empaque (vaso, tapa, bolsa)
@@ -507,6 +508,16 @@ def resumen_caja(caja):
             "por_metodo": {k: v for k, v in por_metodo.items() if v}, "mov": mov, "esperado": esperado}
 
 
+def descuento_maximo():
+    return 100 if current_user.es_admin else DESCUENTO_MAX_RECEPCION
+
+
+def nombre_repetido(nombre, actual=None):
+    """¿Hay OTRO producto con ese nombre? Sin distinguir mayúsculas."""
+    return any(p.id != actual and p.nombre.casefold() == nombre.casefold()
+               for p in db.session.query(Producto.id, Producto.nombre))
+
+
 def productos_bajos():
     """Productos (o cada uno de sus sabores) activos con el stock en el mínimo o por debajo."""
     prods = Producto.query.filter(Producto.activo.is_(True), Producto.controla_stock.is_(True))
@@ -612,7 +623,7 @@ def catalogo():
     return jsonify(categorias=[{"slug": c.slug, "nombre": c.nombre} for c in cats],
                    productos=[p.to_dict() for p in prods],
                    adicionales=[{"id": a.id, "nombre": a.nombre, "precio": a.precio} for a in adicionales],
-                   siguiente_ticket=siguiente, suspendidos=PedidoSuspendido.query.count())
+                   siguiente_ticket=siguiente, descuento_max=descuento_maximo(), suspendidos=PedidoSuspendido.query.count())
 
 
 def armar_lineas(items):
@@ -763,6 +774,8 @@ def crear_venta():
     tipo = data.get("tipo") if data.get("tipo") in TIPOS else "Mesa"
     desc = min(100.0, max(0.0, float(data.get("descuento_pct") or 0)))
 
+    if desc > descuento_maximo():
+        return jsonify(error=f"Tu descuento máximo es {descuento_maximo()} %. Pide uno mayor a un administrador."), 403
     res, err = armar_lineas(items)
     if err:
         return jsonify(error=err), 400
@@ -897,15 +910,11 @@ def cambiar_estado_pedido(vid):
             return jsonify(error="Solo un administrador puede anular pedidos."), 403
         if v.estado == "Cancelado":
             return jsonify(error="El pedido ya está anulado."), 400
+        caja = db.session.get(CajaSesion, v.caja_id) if v.caja_id else None
+        if caja and caja.cerrada_en:
+            return jsonify(error="La caja de esta venta ya se cerró. Haz la devolución desde Caja → Devolver una venta."), 409
         v.cancelado_en, v.cancelado_por_id = ahora, current_user.id
-        # Devuelve al inventario lo que se descontó con la venta
-        for m in MovimientoInventario.query.filter_by(venta_id=v.id, tipo="Venta").all():
-            mover_inventario(m.insumo, -m.cantidad, "Anulación", f"Ticket #{v.id:04d}", v.id)
-        for m in MovimientoProducto.query.filter_by(venta_id=v.id, tipo="Venta").all():
-            var = db.session.get(Variante, m.variante_id) if m.variante_id else None
-            if m.producto.variantes and (not var or var.producto_id != m.producto_id):
-                continue  # ese sabor ya no existe: no hay a cuál devolverle las unidades
-            mover_stock_producto(m.producto, -m.cantidad, "Anulación", f"Ticket #{v.id:04d}", v.id, var)
+        devolver_stock(v, "Anulación")
         auditar("Pedido anulado", "Pedidos", f"Ticket #{v.id:04d} · {cop(v.total)} · estaba «{v.estado}»")
     elif SIGUIENTE.get(v.estado) != nuevo:
         return jsonify(error=f"El pedido está en «{v.estado}» y no puede pasar a «{nuevo}»."), 409
@@ -915,6 +924,67 @@ def cambiar_estado_pedido(vid):
     v.estado = nuevo
     db.session.commit()
     return jsonify(ok=True, pedido=v.to_pedido(puede_ver_dinero(v)))
+
+
+def devolver_stock(venta, tipo):
+    """Regresa al inventario lo que descontó la venta (insumos y productos, cada sabor por separado)."""
+    nota = f"Ticket #{venta.id:04d}"
+    for m in MovimientoInventario.query.filter_by(venta_id=venta.id, tipo="Venta").all():
+        mover_inventario(m.insumo, -m.cantidad, tipo, nota, venta.id)
+    for m in MovimientoProducto.query.filter_by(venta_id=venta.id, tipo="Venta").all():
+        var = db.session.get(Variante, m.variante_id) if m.variante_id else None
+        if m.producto.variantes and (not var or var.producto_id != m.producto_id):
+            continue  # ese sabor ya no existe: no hay a cuál devolverle las unidades
+        mover_stock_producto(m.producto, -m.cantidad, tipo, nota, venta.id, var)
+
+
+def venta_para_devolver(numero_ticket):
+    """(venta, None) si se puede devolver; si no, (None, motivo). Solo ventas de cajas ya cerradas."""
+    venta = (db.session.get(Venta, int(numero_ticket), with_for_update=True)
+             if str(numero_ticket).isdigit() and len(str(numero_ticket)) < 10 else None)
+    if not venta:
+        return None, "No existe una venta con ese número de ticket."
+    if venta.estado == "Cancelado":
+        return None, f"El ticket #{venta.id:04d} ya fue anulado o devuelto."
+    cierre = db.session.get(CajaSesion, venta.caja_id) if venta.caja_id else None
+    if not cierre or not cierre.cerrada_en:
+        return None, f"El ticket #{venta.id:04d} es de la caja abierta: anúlalo desde Pedidos."
+    return venta, None
+
+
+def efectivo_de(venta):
+    return sum(p.monto for p in venta.pagos if p.metodo == "Efectivo")
+
+
+@app.post("/caja/devolucion")
+@login_required
+@admin_requerido
+def devolver_venta():
+    """Un solo paso: anula la venta, devuelve el stock y saca de la caja actual lo que se pagó en efectivo."""
+    venta, error = venta_para_devolver(request.form.get("ticket", ""))
+    actual = caja_actual()
+    motivo = request.form.get("motivo", "").strip()[:80]
+    if not error and not actual:
+        error = "Abre la caja para hacer la devolución."
+    if not error and efectivo_de(venta) > resumen_caja(actual)["esperado"]:
+        error = f"No hay suficiente efectivo en caja para devolver {cop(efectivo_de(venta))}."
+    if error:
+        db.session.rollback()
+        flash(error, "error")
+        return redirect(url_for("caja"))
+    efectivo, otros = efectivo_de(venta), venta.total - efectivo_de(venta)
+    if efectivo:
+        db.session.add(MovimientoCaja(caja_id=actual.id, tipo="Egreso", monto=efectivo, usuario_id=current_user.id,
+                                      concepto=f"Devolución ticket #{venta.id:04d} {motivo}".strip()[:150]))
+    venta.estado, venta.cancelado_en, venta.cancelado_por_id = "Cancelado", ahora_co(), current_user.id
+    devolver_stock(venta, "Devolución")
+    auditar("Venta devuelta", "Caja", f"Ticket #{venta.id:04d} · {cop(venta.total)} · efectivo {cop(efectivo)}"
+            + (f" · otros medios {cop(otros)}" if otros else "") + (f" · {motivo}" if motivo else ""))
+    db.session.commit()
+    flash(f"Ticket #{venta.id:04d} devuelto y stock regresado."
+          + (f" Entrega {cop(efectivo)} en efectivo." if efectivo else "")
+          + (f" Reintegra {cop(otros)} por el mismo medio de pago ({venta.metodo_pago})." if otros else ""), "ok")
+    return redirect(url_for("caja"))
 
 
 # ======================= PEDIDOS SUSPENDIDOS =======================
@@ -1039,7 +1109,13 @@ def caja():
     if not current_user.es_admin:  # el historial de cierres es información administrativa: solo ve los que cerró él
         cierres = cierres.filter(CajaSesion.cerrada_por_id == current_user.id)
     historial = cierres.order_by(CajaSesion.cerrada_en.desc()).limit(20).all()
-    return render_template("caja.html", activo="caja", caja=c, resumen=resumen_caja(c) if c else None,
+    devolucion, ticket = None, request.args.get("ticket", "").strip().lstrip("#")
+    if ticket and current_user.es_admin:  # muestra la venta antes de confirmar la devolución
+        devolucion, error = venta_para_devolver(ticket)
+        if error:
+            flash(error, "error")
+    return render_template("caja.html", activo="caja", caja=c, devolucion=devolucion,
+                           devolver_efectivo=efectivo_de(devolucion) if devolucion else 0, resumen=resumen_caja(c) if c else None,
                            historial=historial, tipos_mov=TIPOS_MOV)
 
 
@@ -1167,6 +1243,11 @@ def producto_form(pid=None):
         if not f.get("nombre", "").strip() or not precio or not cat:
             flash("El producto necesita nombre, categoría y un precio mayor que cero.", "error")
             return render_template("producto_form.html", activo="productos", p=p, categorias=cats, insumos=insumos)
+        nuevo_nombre = f["nombre"].strip()[:100]
+        # al editar solo se revisa si le cambiaron el nombre
+        if (not p.id or nuevo_nombre.casefold() != p.nombre.casefold()) and nombre_repetido(nuevo_nombre, p.id):
+            flash("Ya existe un producto con ese nombre.", "error")
+            return render_template("producto_form.html", activo="productos", p=p, categorias=cats, insumos=insumos)
         datos_img, archivo = None, request.files.get("imagen")
         if archivo and archivo.filename:
             try:
@@ -1198,7 +1279,8 @@ def producto_form(pid=None):
                 flash("El stock y el mínimo de cada opción deben ser números de cero en adelante.", "error")
                 return render_template("producto_form.html", activo="productos", p=p, categorias=cats, insumos=insumos)
             filas.append({"id": int(vid) if vid.isdigit() else None, "nombre": n.strip()[:40], "extra": monto(extra) or 0,
-                          "factor": numero(factor, 1) or 1, "stock": int(st), "minimo": int(mi)})
+                          "factor": numero(factor, 1) or 1, "stock": int(st), "minimo": int(mi),
+                          "antes": numero((f.getlist("var_stock_antes")[i:] or [""])[0], None)})
         if len({d["nombre"].lower() for d in filas}) != len(filas):
             flash("Hay dos opciones con el mismo nombre.", "error")
             return render_template("producto_form.html", activo="productos", p=p, categorias=cats, insumos=insumos)
@@ -1242,15 +1324,18 @@ def producto_form(pid=None):
             p.stock = 0
         db.session.add(p)
         db.session.flush()
-        if controla:  # el número que escribió es el conteo real: la diferencia queda como movimiento
+        # Solo si cambió el número es un conteo nuevo. Si lo dejó igual, se respeta el stock actual: pudo
+        # haber ventas o entradas mientras tenía el formulario abierto.
+        if controla:
             tipo_mov = "Entrada" if era_nuevo else "Ajuste"
             if p.variantes:
                 sin_asignar = (p.stock or 0) - sum(v.stock or 0 for v in p.variantes)
                 if sin_asignar:  # p. ej. tenía stock general y ahora se cuenta por sabor
                     mover_stock_producto(p, -sin_asignar, "Ajuste", "Ahora el stock se cuenta por opción")
-                conteos = [(v, d["stock"]) for v, d in zip(p.variantes, filas)]
+                conteos = [(v, d["stock"]) for v, d in zip(p.variantes, filas) if d["stock"] != d["antes"]]
             else:
-                conteos = [(None, int(nuevo_stock))]
+                sin_tocar = numero(f.get("stock_antes"), None) == nuevo_stock
+                conteos = [] if sin_tocar else [(None, int(nuevo_stock))]
             for var, conteo in conteos:
                 actual = (var.stock if var else p.stock) or 0
                 if conteo != actual:
@@ -1353,6 +1438,10 @@ def movimiento_producto():
         flash("Revisa el producto, el tipo y la cantidad (en unidades enteras).", "error")
         return redirect(url_for("inventario"))
     cant, nota = int(cant), f.get("nota", "").strip()
+    hay = (var or q).stock
+    if tipo == "Merma" and cant > hay:
+        flash(f"No puedes registrar una merma de {cant}: solo hay {hay} und. Si el conteo está mal, usa Ajuste.", "error")
+        return redirect(url_for("inventario"))
     if tipo == "Entrada":
         mover_stock_producto(q, cant, tipo, nota or "Compra", variante=var)
     elif tipo == "Merma":
@@ -1384,7 +1473,7 @@ def registrar_para_vender(f, nombre):
         return volver("Las unidades y el mínimo deben ser números enteros de cero en adelante.")
     if len({n.lower() for n, _ in opciones}) != len(opciones):
         return volver("Hay dos sabores con el mismo nombre.")
-    if Producto.query.filter(db.func.lower(Producto.nombre) == nombre.lower()).first():
+    if nombre_repetido(nombre):
         return volver("Ya existe un producto con ese nombre. Sus entradas se registran en «Movimiento de un producto».")
     p = Producto(nombre=nombre, precio=precio, categoria=cat, controla_stock=True, stock=0,
                  stock_minimo=int(minimo), opcion="Sabor" if opciones else "Tamaño")
@@ -1443,6 +1532,10 @@ def movimiento_inventario():
         flash("Revisa el insumo, el tipo y la cantidad.", "error")
         return redirect(url_for("inventario"))
     nota = f.get("nota", "").strip()
+    if tipo == "Merma" and cant > i.stock + 1e-6:
+        flash(f"No puedes registrar una merma de {cant:g} {i.unidad}: solo hay {i.stock:g}. "
+              "Si el conteo está mal, usa Ajuste.", "error")
+        return redirect(url_for("inventario"))
     if tipo == "Entrada":
         mover_inventario(i, cant, tipo, nota or "Compra")
         costo = numero(f.get("costo_total"))

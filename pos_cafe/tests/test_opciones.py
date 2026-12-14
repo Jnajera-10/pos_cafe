@@ -125,3 +125,100 @@ class TestPermisoInventario(unittest.TestCase):
         with pos.app.app_context():
             pos.db.session.get(pos.Producto, pid).controla_stock = False
             pos.db.session.commit()
+
+
+class TestControles(unittest.TestCase):
+    def setUp(self):
+        self.admin, self.recep = pos.app.test_client(), pos.app.test_client()
+        self.admin.post("/login", data={"usuario": "admin", "clave": "admin123"})
+        self.recep.post("/login", data={"usuario": "carlos", "clave": "cajero123"})
+        self.admin.post("/caja/abrir", data={"fondo": "0"})
+        with pos.app.app_context():
+            self.cat = pos.Categoria.query.first().id
+
+    def crear(self, nombre):
+        return self.admin.post("/productos/nuevo", data={"nombre": nombre, "precio": "2000", "categoria": str(self.cat),
+                                                         "activo": "on", "stock": "0", "stock_minimo": "0"})
+
+    def producto(self, nombre):
+        with pos.app.app_context():
+            return pos.Producto.query.filter_by(nombre=nombre).one().id
+
+    def vender(self, cliente, pid, descuento=0):
+        return cliente.post("/api/ventas", json={"items": [{"id": pid, "cantidad": 1}], "metodo_pago": "Tarjeta",
+                                                 "descuento_pct": descuento})
+
+    def test_no_hay_stock_negativo(self):
+        self.admin.post("/inventario/insumo", data={"nombre": "Leche control", "unidad": "ml", "stock_minimo": "0",
+                                                    "costo_unitario": "1", "stock_inicial": "100"})
+        with pos.app.app_context():
+            iid = pos.Insumo.query.filter_by(nombre="Leche control").one().id
+        self.admin.post("/inventario/movimiento", data={"item": f"insumo:{iid}", "tipo": "Merma", "cantidad": "500"})
+        with pos.app.app_context():
+            self.assertEqual(pos.db.session.get(pos.Insumo, iid).stock, 100)
+
+    def test_no_se_repiten_nombres(self):
+        self.crear("Unico control")
+        self.crear("UNICO CONTROL")
+        with pos.app.app_context():
+            self.assertEqual(sum(p.nombre.lower() == "unico control" for p in pos.Producto.query), 1)
+
+    def test_descuento_limitado_para_recepcion(self):
+        self.crear("Descuento control")
+        pid = self.producto("Descuento control")
+        self.assertEqual(self.vender(self.recep, pid, 100).status_code, 403)
+        self.assertEqual(self.vender(self.recep, pid, 10).status_code, 201)
+        self.assertEqual(self.vender(self.admin, pid, 100).status_code, 201)
+
+    def test_no_se_anula_con_la_caja_cerrada(self):
+        self.crear("Cierre control")
+        ticket = self.vender(self.admin, self.producto("Cierre control")).get_json()["ticket"]
+        self.admin.post("/caja/cerrar", data={"contado": "0"})
+        r = self.admin.post(f"/api/pedidos/{ticket}/estado", json={"estado": "Cancelado"})
+        self.admin.post("/caja/abrir", data={"fondo": "0"})
+        self.assertEqual(r.status_code, 409)
+
+    def test_editar_no_devuelve_el_stock_vendido_mientras_tanto(self):
+        datos = {"nombre": "Formulario viejo", "precio": "2000", "categoria": str(self.cat), "activo": "on",
+                 "controla_stock": "on", "stock": "10", "stock_antes": "0", "stock_minimo": "0"}
+        self.admin.post("/productos/nuevo", data=datos)
+        pid = self.producto("Formulario viejo")
+        self.vender(self.admin, pid)
+
+        def guardar(**cambios):
+            self.admin.post(f"/productos/{pid}", data={**datos, "stock_antes": "10", **cambios})
+            with pos.app.app_context():
+                return pos.db.session.get(pos.Producto, pid).stock
+
+        self.assertEqual(guardar(precio="2500"), 9)  # solo cambió el precio
+        self.assertEqual(guardar(stock="20"), 20)    # sí escribió un conteo nuevo
+        with pos.app.app_context():
+            pos.db.session.get(pos.Producto, pid).controla_stock = False
+            pos.db.session.commit()
+
+    def test_devolucion_de_una_caja_cerrada(self):
+        self.crear("Devolver control")
+        pid = self.producto("Devolver control")
+        with pos.app.app_context():
+            p = pos.db.session.get(pos.Producto, pid)
+            p.controla_stock, p.stock = True, 5
+            pos.db.session.commit()
+        ticket = self.admin.post("/api/ventas", json={"items": [{"id": pid, "cantidad": 2}],
+                                                      "metodo_pago": "Efectivo"}).get_json()["ticket"]
+        self.admin.post("/caja/cerrar", data={"contado": "4000"})
+        self.admin.post("/caja/abrir", data={"fondo": "10000"})
+
+        def estado():
+            with pos.app.app_context():
+                v = pos.db.session.get(pos.Venta, ticket)
+                egresos = pos.MovimientoCaja.query.filter(pos.MovimientoCaja.concepto.like(f"%#{ticket:04d}%")).all()
+                return v.estado, pos.db.session.get(pos.Producto, pid).stock, [m.monto for m in egresos]
+
+        self.assertIn(b"Confirmar devoluci", self.admin.get(f"/caja?ticket={ticket}").data)
+        self.assertEqual(self.recep.post("/caja/devolucion", data={"ticket": ticket}).status_code, 403)
+        for _ in range(2):  # repetirla no devuelve dos veces
+            self.admin.post("/caja/devolucion", data={"ticket": ticket, "motivo": "dañado"})
+        self.assertEqual(estado(), ("Cancelado", 5, [4000]))
+        with pos.app.app_context():
+            pos.db.session.get(pos.Producto, pid).controla_stock = False
+            pos.db.session.commit()

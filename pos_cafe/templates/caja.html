@@ -57,6 +57,32 @@
   </form>
 {% endif %}
 
+  {% if current_user.es_admin and caja %}
+  <div class="card">
+    <h2>Devolver una venta</h2>
+    <p class="mut">Para ventas de cajas ya cerradas. Las de hoy en esta caja se anulan desde Pedidos.</p>
+    <form method="get" action="{{ url_for('caja') }}">
+      <label for="tk">Número de ticket</label>
+      <input class="in" id="tk" name="ticket" inputmode="numeric" required placeholder="Ej: 12">
+      <button class="btn">Buscar venta</button>
+    </form>
+    {% if devolucion %}
+    <table class="mt">
+      <tr><td>Ticket #{{ '%04d'|format(devolucion.id) }} · {{ devolucion.fecha.strftime('%d/%m %I:%M %p') }}</td><td class="r"><b>{{ devolucion.total|cop }}</b></td></tr>
+      {% for d in devolucion.detalles %}<tr class="sub"><td>{{ d.cantidad }} × {{ d.nombre }}{% if d.variante %} · {{ d.variante }}{% endif %}</td><td class="r">{{ d.subtotal|cop }}</td></tr>{% endfor %}
+      <tr><td>Sale en efectivo de esta caja</td><td class="r">{{ devolver_efectivo|cop }}</td></tr>
+      {% if devolucion.total - devolver_efectivo %}<tr><td>Reintegrar por {{ devolucion.metodo_pago }}</td><td class="r">{{ (devolucion.total - devolver_efectivo)|cop }}</td></tr>{% endif %}
+    </table>
+    <form method="post" action="{{ url_for('devolver_venta') }}">
+      <input type="hidden" name="ticket" value="{{ devolucion.id }}">
+      <label for="mo">Motivo</label>
+      <input class="in" id="mo" name="motivo" required placeholder="Ej: producto en mal estado">
+      <button class="btn red">Confirmar devolución</button>
+    </form>
+    {% endif %}
+  </div>
+  {% endif %}
+
   <div class="card ancho2">
     <h2>Historial de cierres</h2>
     {% if historial %}

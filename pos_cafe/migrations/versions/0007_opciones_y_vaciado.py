@@ -1,4 +1,4 @@
-"""stock por sabor o tamaño, y vaciado de productos e inventario (una sola vez)
+"""stock por sabor o tamaño, (antes también vaciaba productos e inventario)
 
 Revision ID: 0007_opciones_vaciado
 Revises: 0006_auditoria
@@ -37,18 +37,10 @@ def upgrade():
             sa.Column('variante', sa.String(length=40), nullable=True))
     with op.batch_alter_table('venta_detalles', schema=None) as batch_op:
         batch_op.alter_column('producto_id', existing_type=sa.Integer(), nullable=True)
-
-    # VACIADO (no se puede deshacer). Las ventas, la caja, los usuarios y las categorías se conservan:
-    # cada venta guarda el nombre y el precio de lo que se vendió.
-    op.execute('UPDATE venta_detalles SET producto_id = NULL')
-    op.execute('UPDATE adicionales SET insumo_id = NULL, reemplaza_id = NULL, insumo_cantidad = 0')
-    for tabla in ('pedidos_suspendidos', 'movimientos_producto', 'movimientos_inventario', 'receta_items',
-                  'variantes', 'producto_imagenes', 'productos', 'insumos'):
-        op.execute('DELETE FROM ' + tabla)
+    # El vaciado que hacía esta migración ya se usó y se quitó: aquí solo quedan las columnas.
 
 
 def downgrade():
-    # Lo borrado no vuelve; solo se quitan las columnas nuevas.
     with op.batch_alter_table('movimientos_producto', schema=None) as batch_op:
         batch_op.drop_column('variante')
         batch_op.drop_column('variante_id')

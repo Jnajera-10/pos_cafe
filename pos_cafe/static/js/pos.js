@@ -2,7 +2,7 @@
 const METODOS = ["Efectivo", "Tarjeta", "Nequi", "Daviplata", "Transferencia", "Pago mixto"];
 const SIMPLES = METODOS.filter(m => m != "Pago mixto");
 let productos = [], categorias = [], adicionales = {};
-let cat = "all", cart = [], disc = 0, note = "", ticket = 1, method = "Efectivo", tipo = "Mesa";
+let cat = "all", cart = [], disc = 0, note = "", ticket = 1, descMax = 100, method = "Efectivo", tipo = "Mesa";
 let suspendidoId = null, referencia = ""; // si la orden actual vino de un pedido suspendido
 
 const $ = id => document.getElementById(id);
@@ -65,7 +65,7 @@ async function api(url, opts = {}) {
 async function cargar() {
   try {
     const d = await api("/api/catalogo");
-    productos = d.productos; categorias = d.categorias; ticket = d.siguiente_ticket;
+    productos = d.productos; categorias = d.categorias; ticket = d.siguiente_ticket; descMax = d.descuento_max;
     d.adicionales.forEach(a => adicionales[a.id] = a);
     $("ns").textContent = d.suspendidos;
     tabs(); grid(); render();
@@ -184,12 +184,12 @@ $("bc").onclick = () => {
 };
 
 $("bd").onclick = () => {
-  modal(`<h3>Descuento y nota</h3><p>El descuento se aplica al total de la orden.</p>
-    <input id="di" type="number" min="0" max="100" placeholder="Descuento %" value="${disc || ""}">
+  modal(`<h3>Descuento y nota</h3><p>El descuento se aplica al total de la orden.${descMax < 100 ? ` Máximo ${descMax} %.` : ""}</p>
+    <input id="di" type="number" min="0" max="${descMax}" placeholder="Descuento %" value="${disc || ""}">
     <input id="ni" placeholder="Nota: sin azúcar, para la mesa 4…" value="${esc(note)}">
     <div class="fl"><button class="no" id="x">Cerrar</button><button class="ok" id="y">Aplicar</button></div>`);
   $("x").onclick = cerrar;
-  $("y").onclick = () => { disc = Math.min(100, Math.max(0, +$("di").value || 0)); note = $("ni").value.trim(); cerrar(); render(); };
+  $("y").onclick = () => { const pedido = Math.max(0, +$("di").value || 0); disc = Math.min(descMax, pedido); if (pedido > descMax) toast("El descuento máximo es " + descMax + " %"); note = $("ni").value.trim(); cerrar(); render(); };
 };
 
 $("bs").onclick = () => {
@@ -237,7 +237,7 @@ $("br").onclick = async () => {
     if (rec) {
       if (cart.length) return toast("Cobra o suspende la orden actual antes de recuperar otra.");
       const s = lista.find(x => x.id == rec), d = s.datos;
-      cart = d.items.filter(l => prod(l.id)); disc = d.descuento_pct || 0; note = d.nota || ""; tipo = d.tipo || "Mesa";
+      cart = d.items.filter(l => prod(l.id)); disc = Math.min(descMax, d.descuento_pct || 0); note = d.nota || ""; tipo = d.tipo || "Mesa";
       suspendidoId = s.id; referencia = s.referencia == "Sin nombre" ? "" : s.referencia; cerrar(); render(); toast("Pedido de " + s.referencia + " recuperado");
     }
     if (del) {
