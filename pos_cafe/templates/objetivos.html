@@ -13,7 +13,7 @@
     <label for="o-pe">Período</label>
     <select class="in" id="o-pe" name="periodo">{% for k, v in periodos.items() %}<option value="{{ k }}" {{ 'selected' if k == 'mes' }}>{{ v }}</option>{% endfor %}</select>
     <label for="o-mo">Monto a vender (COP)</label>
-    <input class="in" id="o-mo" name="monto" type="number" min="0" step="1000" required placeholder="Ej: 5000000">
+    <input class="in" id="o-mo" name="monto" type="text" inputmode="numeric" autocomplete="off" data-cop required placeholder="Ej: 5.000.000">
     <label for="o-no">Nota (opcional)</label>
     <input class="in" id="o-no" name="nota" maxlength="150" placeholder="Ej: temporada alta">
     <button class="btn">Guardar objetivo</button>

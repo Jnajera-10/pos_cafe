@@ -29,11 +29,11 @@ async function cumplimiento() {
 function cambiarMonto(b) {
   modal(`<h3>Cambiar monto</h3><p>${esc(b.dataset.titulo)}</p>
     <form method="post" action="/objetivos/${+b.dataset.editar}/editar">
-      <label for="nm">Nuevo monto (COP)</label><input class="in" id="nm" name="monto" type="number" min="0" step="1000" required>
+      <label for="nm">Nuevo monto (COP)</label><input class="in" id="nm" name="monto" type="text" inputmode="numeric" autocomplete="off" data-cop required>
       <label for="nn">Motivo (opcional)</label><input class="in" id="nn" name="nota" maxlength="150">
       <div class="fl"><button type="button" class="no" id="x">Cancelar</button><button class="ok">Guardar</button></div>
     </form>`);
-  $("nm").value = b.dataset.monto; $("x").onclick = cerrar;
+  $("nm").value = Number(b.dataset.monto).toLocaleString("es-CO"); $("x").onclick = cerrar;
 }
 
 async function historial(id) {
@@ -47,6 +47,13 @@ async function historial(id) {
     <div class="fl"><button class="no" id="x">Cerrar</button></div>`);
   $("x").onclick = cerrar;
 }
+
+// Campos de monto: solo dígitos, con separador de miles mientras se escribe (230000 -> 230.000)
+document.addEventListener("input", e => {
+  if (!e.target.matches("[data-cop]")) return;
+  const d = e.target.value.replace(/\D/g, "");
+  e.target.value = d ? Number(d).toLocaleString("es-CO") : "";
+});
 
 document.addEventListener("click", e => {
   const b = e.target.closest("button");
