@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block titulo %}Stock del día{% endblock %}
+{% macro n(v, signo=False) %}{% if signo and v > 0 %}+{% endif %}{{ '%g'|format(v) }}{% endmacro %}
+{% macro tabla(filas, vacio) %}
+  {% if filas %}
+  <div class="scroll"><table>
+    <tr><th>Producto</th><th class="r">Empezó con</th><th class="r">Entradas</th><th class="r">Ventas</th><th class="r">Mermas</th><th class="r">Ajustes</th><th class="r">{{ 'Ahora' if es_hoy else 'Cerró con' }}</th></tr>
+    {% for f in filas %}
+    <tr>
+      <td><b>{{ f.nombre }}</b></td>
+      <td class="r">{{ n(f.inicio) }} {{ f.unidad }}</td>
+      <td class="r {{ 'pos' if f.entradas }}">{{ n(f.entradas, True) if f.entradas else '—' }}</td>
+      <td class="r">{{ n(f.ventas, True) if f.ventas else '—' }}</td>
+      <td class="r {{ 'neg' if f.mermas }}">{{ n(f.mermas, True) if f.mermas else '—' }}</td>
+      <td class="r">{{ n(f.ajustes, True) if f.ajustes else '—' }}</td>
+      <td class="r"><b class="{{ 'neg' if f.cierre <= 0 }}">{{ n(f.cierre) }} {{ f.unidad }}</b></td>
+    </tr>
+    {% endfor %}
+  </table></div>
+  {% else %}<p class="mut">{{ vacio }}</p>{% endif %}
+{% endmacro %}
+{% block contenido %}
+<section class="page">
+  <div class="card ancho2 dash-cab">
+    <div>
+      <h2>Stock del día · {{ dia.strftime('%d/%m/%Y') }}</h2>
+      <p class="mut">Con cuánto empezó el día y con cuánto {{ 'va ahora' if es_hoy else 'cerró' }} cada producto e insumo.
+        {% if es_hoy %}El día no ha terminado: la última columna es el stock de este momento.{% endif %}</p>
+    </div>
+    <form method="get" class="dash-fecha">
+      <a class="mini" href="{{ url_for('stock_dia', dia=anterior.strftime('%Y-%m-%d')) }}" aria-label="Día anterior">‹</a>
+      <label for="dia" class="sr">Día</label>
+      <input class="in" type="date" id="dia" name="dia" value="{{ dia.strftime('%Y-%m-%d') }}" max="{{ hoy.strftime('%Y-%m-%d') }}" onchange="this.form.submit()">
+      {% if siguiente %}<a class="mini" href="{{ url_for('stock_dia', dia=siguiente.strftime('%Y-%m-%d')) }}" aria-label="Día siguiente">›</a>{% endif %}
+      {% if not es_hoy %}<a class="mini" href="{{ url_for('stock_dia') }}">Hoy</a>{% endif %}
+      <a class="mini" href="{{ url_for('inventario') }}">Volver a Inventario</a>
+    </form>
+  </div>
+
+  <div class="card ancho2"><div class="cab"><h2>Productos</h2></div>
+    {{ tabla(productos, 'Ningún producto controla stock todavía.') }}</div>
+  <div class="card ancho2"><div class="cab"><h2>Insumos</h2></div>
+    {{ tabla(insumos, 'Aún no hay insumos.') }}</div>
+</section>
+{% endblock %}
