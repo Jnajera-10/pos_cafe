@@ -2,6 +2,11 @@
 {% block titulo %}Inventario{% endblock %}
 {% block contenido %}
 <section class="page">
+  <div class="card ancho2 dash-cab">
+    <div><h2>Stock del día</h2><p class="mut">Con cuánto empezó el día y con cuánto cerró cada producto e insumo.</p></div>
+    <a class="btn" href="{{ url_for('stock_dia') }}">Ver stock del día</a>
+  </div>
+
   <div class="card ancho2">
     <div class="cab"><h2>Insumos</h2>{% if bajos %}<span class="estado-chip e-canc">{{ bajos }} con stock bajo</span>{% else %}<span class="estado-chip e-listo">Todo con stock suficiente</span>{% endif %}</div>
     <div class="scroll"><table>

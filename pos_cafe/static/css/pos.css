@@ -204,3 +204,4 @@ body.login{display:grid;place-items:center;padding:16px}.loginbox{width:100%;max
 .fila-op{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-bottom:12px;align-items:end}
 .fila-op label{margin:0}.fila-op [hidden]{display:none}
 .chips button:disabled{opacity:.4;cursor:not-allowed}
+.guia{background:#ffffff1a;padding:5px 12px;border-radius:99px;font-size:13px;font-weight:700;white-space:nowrap}.guia:hover{background:#ffffff2e}
