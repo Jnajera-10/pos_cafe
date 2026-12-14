@@ -222,3 +222,18 @@ class TestControles(unittest.TestCase):
         with pos.app.app_context():
             pos.db.session.get(pos.Producto, pid).controla_stock = False
             pos.db.session.commit()
+
+    def test_sin_cocina_la_venta_queda_entregada(self):
+        self.crear("Entrega directa")
+        antes, pos.app.config["USA_COCINA"] = pos.app.config["USA_COCINA"], False
+        try:
+            t = self.vender(self.recep, self.producto("Entrega directa")).get_json()["ticket"]
+            with pos.app.app_context():
+                self.assertEqual(pos.db.session.get(pos.Venta, t).estado, "Entregado")
+            self.assertEqual(self.recep.get("/cocina").status_code, 302)
+            self.assertNotIn(b'title="Cocina"', self.recep.get("/").data)
+            self.assertEqual(self.recep.get("/manifest.webmanifest").status_code, 200)
+            r = self.admin.post(f"/api/pedidos/{t}/estado", json={"estado": "Cancelado"})
+            self.assertEqual(r.status_code, 200)  # se puede seguir anulando
+        finally:
+            pos.app.config["USA_COCINA"] = antes

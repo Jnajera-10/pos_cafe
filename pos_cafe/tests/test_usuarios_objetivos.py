@@ -19,6 +19,7 @@ import datos  # noqa: E402
 
 
 datos.cargar(pos)
+pos.app.config["USA_COCINA"] = True
 db = pos.db
 
 
