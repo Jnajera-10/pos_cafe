@@ -29,7 +29,7 @@ async function cumplimiento() {
 function cambiarMonto(b) {
   modal(`<h3>Cambiar monto</h3><p>${esc(b.dataset.titulo)}</p>
     <form method="post" action="/objetivos/${+b.dataset.editar}/editar">
-      <label for="nm">Nuevo monto (COP)</label><input class="in" id="nm" name="monto" type="number" min="1" step="1000" required>
+      <label for="nm">Nuevo monto (COP)</label><input class="in" id="nm" name="monto" type="number" min="0" step="1000" required>
       <label for="nn">Motivo (opcional)</label><input class="in" id="nn" name="nota" maxlength="150">
       <div class="fl"><button type="button" class="no" id="x">Cancelar</button><button class="ok">Guardar</button></div>
     </form>`);
