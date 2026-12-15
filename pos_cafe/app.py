@@ -395,6 +395,49 @@ class VentaDetalle(db.Model):
     subtotal = db.Column(db.Integer)
 
 
+class Combo(db.Model):
+    """Varios productos que se venden juntos a un precio único. Al vender, cada componente descuenta su stock e insumos."""
+    __tablename__ = "combos"
+    id = db.Column(db.Integer, primary_key=True)
+    nombre = db.Column(db.String(100), nullable=False)
+    precio = db.Column(db.Integer, nullable=False)  # pesos, IVA incluido
+    emoji = db.Column(db.String(10), default="🥪")
+    activo = db.Column(db.Boolean, default=True, server_default=db.true(), nullable=False)
+    items = db.relationship("ComboItem", order_by="ComboItem.id", cascade="all, delete-orphan")
+
+    def descripcion(self):
+        return ", ".join(f"{i.cantidad} {i.producto.nombre}" + (f" {i.variante.nombre}" if i.variante else "") for i in self.items)
+
+    def cupo(self):
+        """Cuántos combos alcanzan con el stock y los insumos actuales. None = sin límite conocido."""
+        c = []
+        for it in self.items:
+            p = it.producto
+            if p.controla_stock:
+                s = it.variante.stock if (p.variantes and it.variante) else p.stock
+                c.append(max(0, s or 0) // it.cantidad)
+            if BLOQUEAR_SIN_INSUMOS:
+                d = p.disponibles()
+                if d is not None:
+                    c.append(d // it.cantidad)
+        return min(c) if c else None
+
+    def to_dict(self):
+        return {"id": self.id, "nombre": self.nombre, "precio": self.precio, "emoji": self.emoji or "🥪",
+                "detalle": self.descripcion(), "cupo": self.cupo()}
+
+
+class ComboItem(db.Model):
+    __tablename__ = "combo_items"
+    id = db.Column(db.Integer, primary_key=True)
+    combo_id = db.Column(db.Integer, db.ForeignKey("combos.id"), nullable=False)
+    producto_id = db.Column(db.Integer, db.ForeignKey("productos.id"), nullable=False)
+    variante_id = db.Column(db.Integer, db.ForeignKey("variantes.id"))  # obligatorio si el producto tiene sabores o tamaños
+    cantidad = db.Column(db.Integer, default=1, nullable=False)
+    producto = db.relationship("Producto")
+    variante = db.relationship("Variante")
+
+
 class Objetivo(db.Model):
     """Meta de ventas por período. usuario_id vacío = meta general: aplica a cada integrante del equipo
     que no tenga una meta propia para ese período. Hay una sola fila por (alcance, período)."""
@@ -627,6 +670,7 @@ def catalogo():
     return jsonify(categorias=[{"slug": c.slug, "nombre": c.nombre} for c in cats],
                    productos=[p.to_dict() for p in prods],
                    adicionales=[{"id": a.id, "nombre": a.nombre, "precio": a.precio} for a in adicionales],
+                   combos=[c.to_dict() for c in Combo.query.filter_by(activo=True).order_by(Combo.id).all() if c.items],
                    siguiente_ticket=siguiente, descuento_max=descuento_maximo(), suspendidos=PedidoSuspendido.query.count())
 
 
@@ -634,6 +678,18 @@ def armar_lineas(items):
     """Valida los items del carrito y calcula cada precio con los datos de la base. Devuelve (detalles, bruto) o un error."""
     detalles, bruto = [], 0
     for it in items:
+        if it.get("combo"):  # un combo se cobra a su precio y se guarda como una sola línea
+            combo, cant = db.session.get(Combo, int(it.get("combo") or 0)), int(it.get("cantidad") or 0)
+            if not combo or not combo.activo or not combo.items or cant <= 0:
+                return None, "Combo inválido en la orden."
+            if any(not ci.producto.activo for ci in combo.items):
+                return None, f"El combo {combo.nombre} tiene un producto que ya no está disponible."
+            sub = combo.precio * cant
+            bruto += sub
+            nombre = combo.nombre if combo.nombre.lower().startswith("combo") else "Combo " + combo.nombre
+            detalles.append(VentaDetalle(producto_id=None, nombre=nombre[:100], adicionales=combo.descripcion()[:255],
+                                         cantidad=cant, precio_unitario=combo.precio, subtotal=sub))
+            continue
         prod = db.session.get(Producto, int(it.get("id") or 0))
         cant = int(it.get("cantidad") or 0)
         if not prod or not prod.activo or cant <= 0:
@@ -658,6 +714,19 @@ def armar_lineas(items):
                                      adicionales=", ".join(a.nombre for a in adds) or None,
                                      cantidad=cant, precio_unitario=precio, subtotal=sub))
     return (detalles, bruto), None
+
+
+def expandir_combos(items):
+    """Cambia cada combo del carrito por sus productos (para el stock y los insumos); lo demás queda igual."""
+    out = []
+    for it in items:
+        if it.get("combo"):
+            combo, cant = db.session.get(Combo, int(it["combo"])), int(it.get("cantidad") or 0)
+            out += [{"id": ci.producto_id, "variante": ci.variante_id, "cantidad": ci.cantidad * cant, "adicionales": []}
+                    for ci in combo.items]
+        else:
+            out.append(it)
+    return out
 
 
 def mover_inventario(insumo, cantidad, tipo, nota="", venta_id=None):
@@ -784,12 +853,13 @@ def crear_venta():
     if err:
         return jsonify(error=err), 400
     detalles, bruto = res
-    faltan = stock_insuficiente(items)
+    reales = expandir_combos(items)  # los combos descuentan stock e insumos por cada producto que llevan
+    faltan = stock_insuficiente(reales)
     if faltan:
         db.session.rollback()  # suelta el bloqueo de las filas
         return jsonify(error="Sin stock suficiente · " + "; ".join(faltan) + "."), 400
     if BLOQUEAR_SIN_INSUMOS:
-        faltan = insumos_insuficientes(items, tipo)
+        faltan = insumos_insuficientes(reales, tipo)
         if faltan:
             db.session.rollback()
             return jsonify(error="Sin inventario suficiente · " + "; ".join(faltan) + "."), 400
@@ -833,10 +903,10 @@ def crear_venta():
         db.session.flush()  # para tener venta.id (y que la base rechace un token repetido)
         # Los insumos y el stock propio de los productos ya se verificaron arriba (BLOQUEAR_SIN_INSUMOS):
         # si esa opción se apaga, el stock de un insumo puede quedar negativo y se ve como alerta en Inventario.
-        for insumo, cant in consumo_de_venta(items, tipo).items():
+        for insumo, cant in consumo_de_venta(reales, tipo).items():
             mover_inventario(insumo, -cant, "Venta", f"Ticket #{venta.id:04d}", venta.id)
         # Igual para el stock propio de los productos que lo controlan, cada sabor por separado
-        for (pid, vid), cant in unidades_pedidas(items).items():
+        for (pid, vid), cant in unidades_pedidas(reales).items():
             prod = db.session.get(Producto, pid)
             if prod and prod.controla_stock:
                 var = db.session.get(Variante, vid) if prod.variantes else None
@@ -1219,6 +1289,77 @@ def procesar_imagen(archivo):
     buf = io.BytesIO()
     img.save(buf, "JPEG", quality=82, optimize=True)
     return buf.getvalue()
+
+
+@app.route("/combos")
+@login_required
+def combos():
+    return render_template("combos.html", activo="productos", lista=Combo.query.order_by(Combo.nombre).all())
+
+
+@app.route("/combos/nuevo", methods=["GET", "POST"])
+@app.route("/combos/<int:cid>", methods=["GET", "POST"])
+@login_required
+def combo_form(cid=None):
+    c = db.get_or_404(Combo, cid) if cid else Combo(activo=True)
+    prods = Producto.query.filter_by(activo=True).order_by(Producto.nombre).all()
+    catalogo = [{"id": p.id, "nombre": p.nombre, "opcion": p.opcion,
+                 "variantes": [{"id": v.id, "nombre": v.nombre} for v in p.variantes]} for p in prods]
+    filas = [{"p": i.producto_id, "v": i.variante_id, "c": i.cantidad} for i in c.items]
+
+    def mostrar(filas_=None):
+        return render_template("combo_form.html", activo="productos", c=c, catalogo=catalogo, filas=filas_ if filas_ is not None else filas)
+
+    if request.method == "POST":
+        f = request.form
+        nombre, precio = f.get("nombre", "").strip()[:100], monto(f.get("precio"))
+        nuevas = []
+        for pid, vid, cant in zip(f.getlist("producto"), f.getlist("variante"), f.getlist("cantidad")):
+            if not pid.isdigit():
+                continue
+            prod = db.session.get(Producto, int(pid))
+            if not prod or not prod.activo:
+                continue
+            var = db.session.get(Variante, int(vid)) if vid.isdigit() else None
+            if prod.variantes and (not var or var.producto_id != prod.id):
+                flash(f"Elige el {prod.opcion.lower()} de {prod.nombre}.", "error")
+                return mostrar([{"p": int(a), "v": int(b) if b.isdigit() else None, "c": int(d) if d.isdigit() else 1}
+                                for a, b, d in zip(f.getlist("producto"), f.getlist("variante"), f.getlist("cantidad")) if a.isdigit()])
+            nuevas.append(ComboItem(producto_id=prod.id, variante_id=var.id if prod.variantes and var else None,
+                                    cantidad=max(1, int(cant)) if cant.isdigit() else 1))
+        error = None
+        if not nombre or not precio:
+            error = "El combo necesita nombre y un precio mayor que cero."
+        elif not nuevas:
+            error = "Agrega al menos un producto al combo."
+        elif any(o.id != c.id and o.nombre.casefold() == nombre.casefold() for o in Combo.query.all()):
+            error = "Ya existe un combo con ese nombre."
+        if error:
+            flash(error, "error")
+            return mostrar([{"p": i.producto_id, "v": i.variante_id, "c": i.cantidad} for i in nuevas])
+        c.nombre, c.precio, c.emoji = nombre, precio, (f.get("emoji") or "🥪").strip()[:10]
+        c.activo = bool(f.get("activo"))
+        c.items = nuevas
+        es_nuevo = c.id is None
+        if es_nuevo:
+            db.session.add(c)
+        db.session.flush()
+        auditar("Combo creado" if es_nuevo else "Combo editado", "Productos", f"{c.nombre} · {cop(c.precio)} · {c.descripcion()}")
+        db.session.commit()
+        flash("Combo guardado.", "ok")
+        return redirect(url_for("combos"))
+    return mostrar()
+
+
+@app.post("/combos/<int:cid>/eliminar")
+@login_required
+def combo_eliminar(cid):
+    c = db.get_or_404(Combo, cid)
+    auditar("Combo eliminado", "Productos", f"{c.nombre} · {cop(c.precio)}")
+    db.session.delete(c)  # las ventas ya hechas guardan su propio nombre y precio
+    db.session.commit()
+    flash("Combo eliminado.", "ok")
+    return redirect(url_for("combos"))
 
 
 @app.route("/productos/<int:pid>/imagen")

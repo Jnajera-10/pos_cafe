@@ -3,7 +3,7 @@
 {% block contenido %}
 <section class="page">
   <div class="card ancho2">
-    <div class="cab"><h2>Productos</h2><a class="btn" href="{{ url_for('producto_form') }}">Nuevo producto</a></div>
+    <div class="cab"><h2>Productos</h2><span><a class="mini" href="{{ url_for('combos') }}">🥪 Combos</a> <a class="btn" href="{{ url_for('producto_form') }}">Nuevo producto</a></span></div>
     <p class="mut">El costo sale de la receta. El margen es lo que queda del precio sin IVA después del costo.</p>
     <div class="scroll"><table>
       <tr><th></th><th>Producto</th><th>Categoría</th><th>Opciones</th><th class="r">Precio</th><th class="r">Costo</th><th class="r">Margen</th><th class="r">Stock</th><th>Estado</th><th></th></tr>

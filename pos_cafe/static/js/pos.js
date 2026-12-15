@@ -1,7 +1,7 @@
 // ===== Estado =====
 const METODOS = ["Efectivo", "Tarjeta", "Nequi", "Daviplata", "Transferencia", "Pago mixto"];
 const SIMPLES = METODOS.filter(m => m != "Pago mixto");
-let productos = [], categorias = [], adicionales = {};
+let productos = [], categorias = [], adicionales = {}, combos = [];
 let cat = "all", cart = [], disc = 0, note = "", ticket = 1, descMax = 100, method = "Efectivo", tipo = "Mesa";
 let suspendidoId = null, referencia = ""; // si la orden actual vino de un pedido suspendido
 
@@ -9,13 +9,16 @@ const $ = id => document.getElementById(id);
 const f = n => "$" + Math.round(n).toLocaleString("es-CO");
 const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const prod = id => productos.find(p => p.id == id);
+const combo = id => combos.find(c => c.id == id);
 
 // ===== Líneas del carrito: producto + variante + adicionales =====
 function precioLinea(l) {
+  if (l.combo) return combo(l.combo).precio;
   const p = prod(l.id), v = p.variantes.find(x => x.id == l.variante);
   return p.precio + (v ? v.extra : 0) + l.adicionales.reduce((t, a) => t + adicionales[a].precio, 0);
 }
 function detalleLinea(l) {
+  if (l.combo) return combo(l.combo).detalle;
   const v = prod(l.id).variantes.find(x => x.id == l.variante);
   return [v && v.nombre, ...l.adicionales.map(a => "+ " + adicionales[a].nombre)].filter(Boolean).join(", ");
 }
@@ -42,7 +45,21 @@ function sinCupo(id, extra = 1, variante = null) {
   return true;
 }
 async function refrescarStock() {
-  try { productos = (await api("/api/catalogo")).productos; grid(); } catch (e) { /* se actualizará en la próxima carga */ }
+  try { const d = await api("/api/catalogo"); productos = d.productos; combos = d.combos || []; grid(); } catch (e) { /* se actualizará en la próxima carga */ }
+}
+function sinCupoCombo(id, extra = 1) {
+  const c = combo(id), q = c && c.cupo;
+  if (q == null) return false;
+  const pedido = cart.filter(l => l.combo == id).reduce((t, l) => t + l.cantidad, 0);
+  if (pedido + extra <= q) return false;
+  toast(q <= 0 ? c.nombre + " está agotado" : "De " + c.nombre + " solo alcanza para " + q);
+  return true;
+}
+function agregarCombo(id) {
+  if (sinCupoCombo(id)) return;
+  const igual = cart.find(l => l.combo == id);
+  if (igual) igual.cantidad++; else cart.push({ combo: id, adicionales: [], cantidad: 1 });
+  render();
 }
 function agregar(id, variante = null, adds = [], cantidad = 1) {
   if (sinCupo(id, cantidad, variante)) return;
@@ -65,7 +82,7 @@ async function api(url, opts = {}) {
 async function cargar() {
   try {
     const d = await api("/api/catalogo");
-    productos = d.productos; categorias = d.categorias; ticket = d.siguiente_ticket; descMax = d.descuento_max;
+    productos = d.productos; combos = d.combos || []; categorias = d.categorias; ticket = d.siguiente_ticket; descMax = d.descuento_max;
     d.adicionales.forEach(a => adicionales[a.id] = a);
     $("ns").textContent = d.suspendidos;
     tabs(); grid(); render();
@@ -76,7 +93,7 @@ async function cargar() {
 
 // ===== Render =====
 function tabs() {
-  const all = [{ slug: "all", nombre: "Todos" }, ...categorias];
+  const all = [{ slug: "all", nombre: "Todos" }, ...categorias, ...(combos.length ? [{ slug: "combos", nombre: "Combos" }] : [])];
   $("tabs").innerHTML = all.map(c => `<button class="${c.slug == cat ? "on" : ""}" data-k="${c.slug}">${esc(c.nombre)}</button>`).join("");
 }
 function etiquetaStock(p) {
@@ -88,9 +105,14 @@ function etiquetaStock(p) {
 }
 function grid() {
   const s = $("q").value.toLowerCase();
-  const lista = productos.filter(p => (cat == "all" || p.categoria == cat) &&
+  const lc = combos.filter(c => (cat == "all" || cat == "combos") && c.nombre.toLowerCase().includes(s));
+  const lista = productos.filter(p => cat != "combos" && (cat == "all" || p.categoria == cat) &&
     (p.nombre.toLowerCase().includes(s) || p.codigo.toLowerCase().includes(s)));
-  $("grid").innerHTML = lista.map(p => `
+  $("grid").innerHTML = lc.map(c => `
+    <button class="p${c.cupo != null && c.cupo <= 0 ? " agot" : ""}" data-c="${c.id}" aria-label="Agregar combo ${esc(c.nombre)}">
+      <div class="img">${c.emoji}</div><div class="n">${esc(c.nombre)}</div>
+      <div class="pr">${f(c.precio)}</div><span class="plus">+</span>${c.cupo != null && c.cupo <= 0 ? '<span class="stk agotado">Agotado</span>' : ""}
+    </button>`).join("") + lista.map(p => `
     <button class="p${cupo(p) != null && cupo(p) <= 0 ? " agot" : ""}" data-i="${p.id}" aria-label="Agregar ${esc(p.nombre)}">
       <div class="img">${p.imagen ? `<img src="${p.imagen}" alt="" loading="lazy">` : p.emoji}</div><div class="n">${esc(p.nombre)}</div>
       <div class="pr">${p.variantes.some(v => v.extra) ? "desde " : ""}${f(p.precio)}</div><span class="plus">+</span>${etiquetaStock(p)}
@@ -102,7 +124,7 @@ const total = () => Math.round(bruto() * (1 - disc / 100));
 
 function render() {
   $("items").innerHTML = cart.length ? cart.map((l, i) => {
-    const p = prod(l.id), det = detalleLinea(l);
+    const p = l.combo ? combo(l.combo) : prod(l.id), det = detalleLinea(l);
     return `<div class="it"><div class="nm">${esc(p.nombre)}${det ? `<small class="ex">${esc(det)}</small>` : ""}<small>${f(precioLinea(l))} c/u</small></div>
       <div class="q"><button data-d="${i}" aria-label="Quitar uno">−</button><b>${l.cantidad}</b>
       <button data-a="${i}" aria-label="Agregar uno">+</button></div><b>${f(precioLinea(l) * l.cantidad)}</b></div>`;
@@ -162,13 +184,14 @@ $("tabs").onclick = e => { const k = e.target.dataset.k; if (k) { cat = k; tabs(
 $("q").oninput = grid;
 $("grid").onclick = e => {
   const b = e.target.closest(".p"); if (!b) return;
+  if (b.dataset.c) return agregarCombo(+b.dataset.c);
   const p = prod(b.dataset.i);
   if (sinCupo(p.id)) return;
   p.variantes.length || p.adicionales.length ? opciones(p) : agregar(p.id);
 };
 $("items").onclick = e => {
   const a = e.target.dataset.a, d = e.target.dataset.d;
-  if (a && !sinCupo(cart[a].id, 1, cart[a].variante)) cart[a].cantidad++;
+  if (a && !(cart[a].combo ? sinCupoCombo(cart[a].combo) : sinCupo(cart[a].id, 1, cart[a].variante))) cart[a].cantidad++;
   if (d && --cart[d].cantidad <= 0) cart.splice(d, 1);
   render();
 };
@@ -224,7 +247,7 @@ $("br").onclick = async () => {
   let lista;
   try { lista = await api("/api/suspendidos"); } catch (e) { return; }
   $("ns").textContent = lista.length;
-  const totalDe = d => Math.round(d.items.reduce((t, l) => prod(l.id) ? t + precioLinea(l) * l.cantidad : t, 0) * (1 - (d.descuento_pct || 0) / 100));
+  const totalDe = d => Math.round(d.items.reduce((t, l) => (l.combo ? combo(l.combo) : prod(l.id)) ? t + precioLinea(l) * l.cantidad : t, 0) * (1 - (d.descuento_pct || 0) / 100));
   modal(`<h3>Pedidos suspendidos</h3>
     ${lista.length ? lista.map(s => `<div class="sp-it"><div><b>${esc(s.referencia)}</b>
       <small>${s.hora} · ${esc(s.usuario)} · ${s.datos.items.reduce((t, l) => t + l.cantidad, 0)} productos · ${f(totalDe(s.datos))}</small></div>
@@ -237,7 +260,7 @@ $("br").onclick = async () => {
     if (rec) {
       if (cart.length) return toast("Cobra o suspende la orden actual antes de recuperar otra.");
       const s = lista.find(x => x.id == rec), d = s.datos;
-      cart = d.items.filter(l => prod(l.id)); disc = Math.min(descMax, d.descuento_pct || 0); note = d.nota || ""; tipo = d.tipo || "Mesa";
+      cart = d.items.filter(l => l.combo ? combo(l.combo) : prod(l.id)); disc = Math.min(descMax, d.descuento_pct || 0); note = d.nota || ""; tipo = d.tipo || "Mesa";
       suspendidoId = s.id; referencia = s.referencia == "Sin nombre" ? "" : s.referencia; cerrar(); render(); toast("Pedido de " + s.referencia + " recuperado");
     }
     if (del) {

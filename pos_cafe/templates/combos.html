@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block titulo %}Combos{% endblock %}
+{% block contenido %}
+<section class="page">
+  <div class="card ancho2">
+    <div class="cab"><h2>Combos</h2><span><a class="mini" href="{{ url_for('productos') }}">← Productos</a> <a class="btn" href="{{ url_for('combo_form') }}">Nuevo combo</a></span></div>
+    <p class="mut">Varios productos que se venden juntos a un precio único. Al cobrar, cada producto descuenta su stock e inventario.</p>
+    <div class="scroll"><table>
+      <tr><th></th><th>Combo</th><th>Incluye</th><th class="r">Precio</th><th>Estado</th><th></th></tr>
+      {% for c in lista %}
+      <tr><td class="emo">{{ c.emoji }}</td><td><b>{{ c.nombre }}</b></td><td class="mut">{{ c.descripcion() }}</td>
+        <td class="r">{{ c.precio|cop }}</td><td>{{ 'Activo' if c.activo else 'Oculto' }}</td>
+        <td class="r"><a class="mini" href="{{ url_for('combo_form', cid=c.id) }}">Editar</a></td></tr>
+      {% else %}<tr><td colspan="6" class="mut">Aún no hay combos. Crea el primero con «Nuevo combo».</td></tr>{% endfor %}
+    </table></div>
+  </div>
+</section>
+{% endblock %}

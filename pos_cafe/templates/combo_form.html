@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block titulo %}{{ c.nombre or 'Nuevo combo' }}{% endblock %}
+{% block contenido %}
+<form method="post" class="page">
+  <div class="card">
+    <h2>{{ 'Editar combo' if c.id else 'Nuevo combo' }}</h2>
+    <label for="n">Nombre</label><input class="in" id="n" name="nombre" value="{{ c.nombre or '' }}" required placeholder="Ej: Desayuno: café + galleta">
+    <div class="dos">
+      <div><label for="pr">Precio del combo (IVA incluido)</label><input class="in" id="pr" name="precio" type="number" min="100" step="100" value="{{ c.precio or '' }}" required></div>
+      <div><label for="em">Ícono</label><input class="in" id="em" name="emoji" value="{{ c.emoji or '🥪' }}" maxlength="4"></div>
+    </div>
+    <label>Productos que incluye</label>
+    <div id="filas"></div>
+    <button type="button" class="mini" id="mas">+ Agregar producto</button>
+    <label class="chk" style="margin-top:14px"><input type="checkbox" name="activo" {{ 'checked' if c.activo }}> Visible en el punto de venta</label>
+    <div class="cab" style="margin-top:16px"><button class="btn">Guardar combo</button><a class="mini" href="{{ url_for('combos') }}">Cancelar</a></div>
+  </div>
+  {% if c.id %}
+  <div class="card"><h2>Eliminar</h2><p class="mut">Las ventas ya registradas no se alteran.</p>
+    <button class="mini" formaction="{{ url_for('combo_eliminar', cid=c.id) }}" formmethod="post" formnovalidate onclick="return confirm('¿Eliminar este combo?')">Eliminar combo</button></div>
+  {% endif %}
+</form>
+{% endblock %}
+{% block scripts %}
+<script>
+  const CAT = {{ catalogo|tojson }}, INICIAL = {{ filas|tojson }};
+  const cont = document.getElementById("filas");
+  function fila(d = {}) {
+    const div = document.createElement("div");
+    div.className = "dos"; div.style.cssText = "grid-template-columns:2fr 1.4fr 70px auto;align-items:center;margin-bottom:8px";
+    div.innerHTML = `<select class="in" name="producto"><option value="">Producto…</option>${CAT.map(p => `<option value="${p.id}">${p.nombre.replace(/</g, "&lt;")}</option>`).join("")}</select>
+      <select class="in" name="variante"></select><input class="in" name="cantidad" type="number" min="1" value="${d.c || 1}"><button type="button" class="mini">✕</button>`;
+    const [sp, sv, , x] = div.children;
+    const pintar = (v) => {
+      const p = CAT.find(k => k.id == sp.value);
+      sv.hidden = !p || !p.variantes.length;
+      sv.innerHTML = p ? p.variantes.map(o => `<option value="${o.id}">${o.nombre.replace(/</g, "&lt;")}</option>`).join("") : "";
+      if (v) sv.value = v;
+    };
+    sp.onchange = () => pintar(); x.onclick = () => div.remove();
+    if (d.p) sp.value = d.p;
+    pintar(d.v); cont.appendChild(div);
+  }
+  document.getElementById("mas").onclick = () => fila();
+  (INICIAL.length ? INICIAL : [{}, {}]).forEach(fila);
+</script>
+{% endblock %}
