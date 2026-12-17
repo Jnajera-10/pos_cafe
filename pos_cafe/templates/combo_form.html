@@ -9,6 +9,15 @@
       <div><label for="pr">Precio del combo (IVA incluido)</label><input class="in" id="pr" name="precio" type="number" min="100" step="100" value="{{ c.precio or '' }}" required></div>
       <div><label for="em">Ícono</label><input class="in" id="em" name="emoji" value="{{ c.emoji or '🥪' }}" maxlength="4"></div>
     </div>
+    <label for="ve">Disponible hasta (opcional)</label>
+    <input class="in" id="ve" name="vence" type="datetime-local" value="{{ request.form.get('vence', '') if request.method == 'POST' else (c.vence.strftime('%Y-%m-%dT%H:%M') if c.vence else '') }}">
+    <div style="margin:6px 0 14px">
+      <button type="button" class="mini" data-dias="0">Solo hoy</button>
+      <button type="button" class="mini" data-dias="3">3 días</button>
+      <button type="button" class="mini" data-dias="7">1 semana</button>
+      <button type="button" class="mini" data-dias="30">1 mes</button>
+      <button type="button" class="mini" data-dias="">Sin vencimiento</button>
+    </div>
     <label>Productos que incluye</label>
     <div id="filas"></div>
     <button type="button" class="mini" id="mas">+ Agregar producto</button>
@@ -25,6 +34,14 @@
 <script>
   const CAT = {{ catalogo|tojson }}, INICIAL = {{ filas|tojson }};
   const cont = document.getElementById("filas");
+  // Atajos: el combo queda disponible hasta el final del día elegido.
+  document.querySelectorAll("[data-dias]").forEach(b => b.onclick = () => {
+    const campo = document.getElementById("ve");
+    if (b.dataset.dias === "") { campo.value = ""; return; }
+    const d = new Date(); d.setDate(d.getDate() + Number(b.dataset.dias));
+    const dos = n => String(n).padStart(2, "0");
+    campo.value = `${d.getFullYear()}-${dos(d.getMonth() + 1)}-${dos(d.getDate())}T23:59`;
+  });
   function fila(d = {}) {
     const div = document.createElement("div");
     div.className = "dos"; div.style.cssText = "grid-template-columns:2fr 1.4fr 70px auto;align-items:center;margin-bottom:8px";

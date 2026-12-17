@@ -72,6 +72,24 @@ class TestCombos(unittest.TestCase):
             pos.db.session.commit()
         self.assertEqual(self.vender([{"combo": self.cid, "cantidad": 1}]).status_code, 400)
 
+    def test_combo_vencido_no_se_muestra_ni_se_vende(self):
+        with pos.app.app_context():
+            db.session.get(pos.Combo, self.cid).vence = pos.ahora_co() - pos.timedelta(minutes=1)
+            db.session.commit()
+        d = self.c.get("/api/catalogo").get_json()
+        self.assertNotIn(self.cid, [c["id"] for c in d["combos"]])
+        self.assertEqual(self.vender([{"combo": self.cid, "cantidad": 1}]).status_code, 400)
+        self.assertIn("Vencido", self.c.get("/combos").get_data(as_text=True))
+
+    def test_guarda_vencimiento_y_rechaza_fecha_pasada(self):
+        datos_form = {"nombre": self.nombre, "precio": "6000", "activo": "on", "producto": [str(self.esp)],
+                      "variante": [""], "cantidad": ["1"], "vence": "2000-01-01T10:00"}
+        self.assertEqual(self.c.post(f"/combos/{self.cid}", data=datos_form).status_code, 200)
+        datos_form["vence"] = "2099-01-01T10:00"
+        self.assertEqual(self.c.post(f"/combos/{self.cid}", data=datos_form).status_code, 302)
+        with pos.app.app_context():
+            self.assertEqual(db.session.get(pos.Combo, self.cid).vence.year, 2099)
+
     def test_requiere_productos(self):
         r = self.c.post("/combos/nuevo", data={"nombre": "Vacío", "precio": "1000"})
         self.assertEqual(r.status_code, 200)

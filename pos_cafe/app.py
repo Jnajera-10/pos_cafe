@@ -403,7 +403,11 @@ class Combo(db.Model):
     precio = db.Column(db.Integer, nullable=False)  # pesos, IVA incluido
     emoji = db.Column(db.String(10), default="🥪")
     activo = db.Column(db.Boolean, default=True, server_default=db.true(), nullable=False)
+    vence = db.Column(db.DateTime)  # hora de Colombia; vacío = no vence
     items = db.relationship("ComboItem", order_by="ComboItem.id", cascade="all, delete-orphan")
+
+    def vencido(self):
+        return self.vence is not None and ahora_co() >= self.vence
 
     def descripcion(self):
         return ", ".join(f"{i.cantidad} {i.producto.nombre}" + (f" {i.variante.nombre}" if i.variante else "") for i in self.items)
@@ -670,7 +674,8 @@ def catalogo():
     return jsonify(categorias=[{"slug": c.slug, "nombre": c.nombre} for c in cats],
                    productos=[p.to_dict() for p in prods],
                    adicionales=[{"id": a.id, "nombre": a.nombre, "precio": a.precio} for a in adicionales],
-                   combos=[c.to_dict() for c in Combo.query.filter_by(activo=True).order_by(Combo.id).all() if c.items],
+                   combos=[c.to_dict() for c in Combo.query.filter_by(activo=True).order_by(Combo.id).all()
+                           if c.items and not c.vencido()],
                    siguiente_ticket=siguiente, descuento_max=descuento_maximo(), suspendidos=PedidoSuspendido.query.count())
 
 
@@ -682,6 +687,8 @@ def armar_lineas(items):
             combo, cant = db.session.get(Combo, int(it.get("combo") or 0)), int(it.get("cantidad") or 0)
             if not combo or not combo.activo or not combo.items or cant <= 0:
                 return None, "Combo inválido en la orden."
+            if combo.vencido():
+                return None, f"El combo {combo.nombre} ya venció. Quítalo de la orden."
             if any(not ci.producto.activo for ci in combo.items):
                 return None, f"El combo {combo.nombre} tiene un producto que ya no está disponible."
             sub = combo.precio * cant
@@ -1327,8 +1334,18 @@ def combo_form(cid=None):
                                 for a, b, d in zip(f.getlist("producto"), f.getlist("variante"), f.getlist("cantidad")) if a.isdigit()])
             nuevas.append(ComboItem(producto_id=prod.id, variante_id=var.id if prod.variantes and var else None,
                                     cantidad=max(1, int(cant)) if cant.isdigit() else 1))
+        texto = f.get("vence", "").strip()
+        try:
+            vence = datetime.fromisoformat(texto).replace(tzinfo=None) if texto else None
+            fecha_mala = False
+        except ValueError:
+            vence, fecha_mala = None, True
         error = None
-        if not nombre or not precio:
+        if fecha_mala:
+            error = "La fecha de vencimiento no es válida."
+        elif vence and f.get("activo") and vence <= ahora_co():
+            error = "Esa fecha de vencimiento ya pasó. Cámbiala o desmarca «Visible en el punto de venta»."
+        elif not nombre or not precio:
             error = "El combo necesita nombre y un precio mayor que cero."
         elif not nuevas:
             error = "Agrega al menos un producto al combo."
@@ -1339,6 +1356,7 @@ def combo_form(cid=None):
             return mostrar([{"p": i.producto_id, "v": i.variante_id, "c": i.cantidad} for i in nuevas])
         c.nombre, c.precio, c.emoji = nombre, precio, (f.get("emoji") or "🥪").strip()[:10]
         c.activo = bool(f.get("activo"))
+        c.vence = vence
         c.items = nuevas
         es_nuevo = c.id is None
         if es_nuevo:
