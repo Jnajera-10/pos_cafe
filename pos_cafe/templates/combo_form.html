@@ -34,7 +34,8 @@
     const pintar = (v) => {
       const p = CAT.find(k => k.id == sp.value);
       sv.hidden = !p || !p.variantes.length;
-      sv.innerHTML = p ? p.variantes.map(o => `<option value="${o.id}">${o.nombre.replace(/</g, "&lt;")}</option>`).join("") : "";
+      // Un <select> sin opciones no se envía y descuadra las filas: siempre va al menos una vacía.
+      sv.innerHTML = p && p.variantes.length ? p.variantes.map(o => `<option value="${o.id}">${o.nombre.replace(/</g, "&lt;")}</option>`).join("") : '<option value=""></option>';
       if (v) sv.value = v;
     };
     sp.onchange = () => pintar(); x.onclick = () => div.remove();
