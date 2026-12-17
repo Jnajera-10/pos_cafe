@@ -6,7 +6,7 @@
     <h2>{{ 'Editar producto' if p.id else 'Nuevo producto' }}</h2>
     <label for="n">Nombre</label><input class="in" id="n" name="nombre" value="{{ p.nombre or '' }}" required>
     <div class="dos">
-      <div><label for="pr">Precio (IVA incluido)</label><input class="in" id="pr" name="precio" type="number" min="100" step="100" value="{{ p.precio or '' }}" required></div>
+      <div><label for="pr">Precio (IVA incluido)</label><input class="in" id="pr" name="precio" type="number" min="100" step="1" value="{{ p.precio or '' }}" required></div>
       <div><label for="ca">Categoría</label><select class="in" id="ca" name="categoria">{% for c in categorias %}<option value="{{ c.id }}" {{ 'selected' if p.categoria_id == c.id }}>{{ c.nombre }}</option>{% endfor %}</select></div>
     </div>
     <div class="dos">
@@ -31,7 +31,7 @@
     <label for="op">¿Qué elige el cajero?</label>
     <select class="in" id="op" name="opcion">{% for o in ['Sabor', 'Tamaño', 'Presentación'] %}<option {{ 'selected' if (p.opcion or 'Sabor') == o }}>{{ o }}</option>{% endfor %}</select>
     <div id="vars">
-      {% for v in p.variantes %}<div class="fila-op"><input type="hidden" name="var_id" value="{{ v.id }}"><label>Nombre<input class="in" name="var_nombre" value="{{ v.nombre }}" placeholder="Ej: Tropical"></label><label>Suma al precio<input class="in" name="var_extra" type="number" min="0" step="100" value="{{ v.extra }}"></label><label class="solo-receta">Factor receta<input class="in" name="var_factor" type="number" min="0.1" step="0.1" value="{{ v.factor or 1 }}"></label><label class="solo-stock">Unidades<input class="in" name="var_stock" type="number" min="0" step="1" value="{{ v.stock }}"><input type="hidden" name="var_stock_antes" value="{{ v.stock }}"></label><label class="solo-stock">Avisar en<input class="in" name="var_minimo" type="number" min="0" step="1" value="{{ v.stock_minimo }}"></label></div>{% endfor %}
+      {% for v in p.variantes %}<div class="fila-op"><input type="hidden" name="var_id" value="{{ v.id }}"><label>Nombre<input class="in" name="var_nombre" value="{{ v.nombre }}" placeholder="Ej: Tropical"></label><label>Suma al precio<input class="in" name="var_extra" type="number" min="0" step="1" value="{{ v.extra }}"></label><label class="solo-receta">Factor receta<input class="in" name="var_factor" type="number" min="0.1" step="0.1" value="{{ v.factor or 1 }}"></label><label class="solo-stock">Unidades<input class="in" name="var_stock" type="number" min="0" step="1" value="{{ v.stock }}"><input type="hidden" name="var_stock_antes" value="{{ v.stock }}"></label><label class="solo-stock">Avisar en<input class="in" name="var_minimo" type="number" min="0" step="1" value="{{ v.stock_minimo }}"></label></div>{% endfor %}
     </div>
     <button type="button" class="mini" id="addv">+ Agregar opción</button>
   </div>
@@ -63,7 +63,7 @@
     <button class="btn">Guardar producto</button>
   </div>
 </form>
-<template id="tv"><div class="fila-op"><input type="hidden" name="var_id" value=""><label>Nombre<input class="in" name="var_nombre" value="" placeholder="Ej: Tropical"></label><label>Suma al precio<input class="in" name="var_extra" type="number" min="0" step="100" value="0"></label><label class="solo-receta">Factor receta<input class="in" name="var_factor" type="number" min="0.1" step="0.1" value="1"></label><label class="solo-stock">Unidades<input class="in" name="var_stock" type="number" min="0" step="1" value="0"><input type="hidden" name="var_stock_antes" value="0"></label><label class="solo-stock">Avisar en<input class="in" name="var_minimo" type="number" min="0" step="1" value="0"></label></div></template>
+<template id="tv"><div class="fila-op"><input type="hidden" name="var_id" value=""><label>Nombre<input class="in" name="var_nombre" value="" placeholder="Ej: Tropical"></label><label>Suma al precio<input class="in" name="var_extra" type="number" min="0" step="1" value="0"></label><label class="solo-receta">Factor receta<input class="in" name="var_factor" type="number" min="0.1" step="0.1" value="1"></label><label class="solo-stock">Unidades<input class="in" name="var_stock" type="number" min="0" step="1" value="0"><input type="hidden" name="var_stock_antes" value="0"></label><label class="solo-stock">Avisar en<input class="in" name="var_minimo" type="number" min="0" step="1" value="0"></label></div></template>
 <template id="tr"><div class="fila3"><select class="in" name="rec_insumo"><option value="">Elige un insumo</option>{% for i in insumos %}<option value="{{ i.id }}">{{ i.nombre }} ({{ i.unidad }})</option>{% endfor %}</select><input class="in" name="rec_cantidad" type="number" min="0" step="any" placeholder="Cantidad"><select class="in" name="rec_modo"><option value="">Siempre</option><option value="llevar">Solo para llevar</option></select></div></template>
 {% endblock %}
 {% block scripts %}

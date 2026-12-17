@@ -43,7 +43,7 @@
       {% for a in adicionales %}<option value="{{ a.id }}" data-n="{{ a.nombre }}" data-p="{{ a.precio }}" data-i="{{ a.insumo_id or '' }}" data-c="{{ a.insumo_cantidad or '' }}" data-r="{{ a.reemplaza_id or '' }}" data-cats="{% for c in categorias if a in c.adicionales %}{{ c.id }},{% endfor %}">{{ a.nombre }} ({{ a.precio|cop }})</option>{% endfor %}
     </select>
     <label for="an">Nombre</label><input class="in" id="an" name="nombre" required>
-    <label for="ap">Precio</label><input class="in" id="ap" name="precio" type="number" min="0" step="100" required>
+    <label for="ap">Precio</label><input class="in" id="ap" name="precio" type="number" min="0" step="1" required>
     <label for="ai">Gasta del inventario</label>
     <div class="dos"><select class="in" id="ai" name="insumo"><option value="">Nada</option>{% for i in insumos %}<option value="{{ i.id }}">{{ i.nombre }} ({{ i.unidad }})</option>{% endfor %}</select>
     <input class="in" id="ac" name="insumo_cantidad" type="number" min="0" step="any" placeholder="Cantidad"></div>

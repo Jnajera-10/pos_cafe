@@ -7,7 +7,7 @@
     <h2>Abrir caja</h2>
     <p class="mut">Cuenta el efectivo con el que empiezas el turno.</p>
     <label for="fondo">Fondo inicial</label>
-    <input class="in" id="fondo" name="fondo" type="number" min="0" step="100" required placeholder="Ej: 100000">
+    <input class="in" id="fondo" name="fondo" type="number" min="0" step="1" required placeholder="Ej: 100000">
     <button class="btn">Abrir caja</button>
   </form>
 {% else %}
@@ -31,7 +31,7 @@
     <label for="tipo">Tipo</label>
     <select class="in" id="tipo" name="tipo">{% for t in tipos_mov %}<option>{{ t }}</option>{% endfor %}</select>
     <label for="monto">Monto</label>
-    <input class="in" id="monto" name="monto" type="number" min="1" step="100" required>
+    <input class="in" id="monto" name="monto" type="number" min="1" step="1" required>
     <label for="concepto">Concepto</label>
     <input class="in" id="concepto" name="concepto" required placeholder="Ej: compra de hielo">
     <button class="btn">Registrar</button>
@@ -49,7 +49,7 @@
     <h2>Cerrar caja</h2>
     <p class="mut">Cuenta el efectivo del cajón. El sistema calcula la diferencia.</p>
     <label for="contado">Efectivo contado</label>
-    <input class="in" id="contado" name="contado" type="number" min="0" step="100" required>
+    <input class="in" id="contado" name="contado" type="number" min="0" step="1" required>
     <p id="dif" class="mut"></p>
     <label for="obs">Observaciones</label>
     <input class="in" id="obs" name="observaciones" placeholder="Opcional">
