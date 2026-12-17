@@ -18,7 +18,9 @@
         <td class="r">{% if p.receta %}{% set m = ((base - p.costo) / base * 100)|round|int %}<span class="{{ 'neg' if m < 30 else 'pos' }}">{{ m }}%</span>{% else %}—{% endif %}</td>
         <td class="r">{% if p.controla_stock and p.variantes %}{% for v in p.variantes %}<div class="{{ 'neg' if v.stock <= v.stock_minimo }}">{{ v.nombre }}: <b>{{ v.stock }}</b></div>{% endfor %}{% elif p.controla_stock %}{% if p.stock <= 0 %}<span class="estado-chip e-canc">Agotado</span>{% elif p.stock_bajo %}<span class="estado-chip e-prep">{{ p.stock }} und</span>{% else %}<b>{{ p.stock }}</b> und{% endif %}{% else %}<span class="mut">—</span>{% endif %}</td>
         <td>{{ 'Activo' if p.activo else 'Oculto' }}</td>
-        <td class="r"><a class="mini" href="{{ url_for('producto_form', pid=p.id) }}">Editar</a></td>
+        <td class="r"><a class="mini" href="{{ url_for('producto_form', pid=p.id) }}">Editar</a>
+          <form method="post" action="{{ url_for('producto_eliminar', pid=p.id) }}" style="display:inline" data-nombre="{{ p.nombre }}"
+                onsubmit="return confirm('¿Eliminar ' + this.dataset.nombre + '? No se puede deshacer.')"><button class="mini rojo">Eliminar</button></form></td>
       </tr>
       {% endfor %}
     </table></div>

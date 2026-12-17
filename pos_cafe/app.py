@@ -65,7 +65,7 @@ PERMISOS = {
     ROL_ADMIN: ["Acceso completo al sistema", "Gestiona usuarios, roles y objetivos de venta",
                 "Ve las ventas y estadísticas de todo el equipo", "Anula pedidos y administra productos e inventario",
                 "Consulta la auditoría: quién hizo qué y cuándo (solo administradores)"],
-    ROL_RECEPCIONISTA: ["Vende en el punto de venta, caja, pedidos, cocina e inventario", "Registra y edita productos y sus precios",
+    ROL_RECEPCIONISTA: ["Vende en el punto de venta, caja, pedidos, cocina e inventario", "Registra, edita y elimina productos y sus precios",
                         "Ve solo sus propias ventas, estadísticas e historial", "Consulta su objetivo y su avance",
                         "No ve ventas ni datos de otros empleados"],
 }
@@ -1521,6 +1521,26 @@ def producto_form(pid=None):
         flash(f"Producto {p.nombre} guardado.", "ok")
         return redirect(url_for("productos"))
     return render_template("producto_form.html", activo="productos", p=p, categorias=cats, insumos=insumos)
+
+
+@app.post("/productos/<int:pid>/eliminar")
+@login_required
+def producto_eliminar(pid):
+    """Cualquier usuario puede eliminar. Las ventas conservan nombre y precio; el historial de stock del producto se borra."""
+    p = db.get_or_404(Producto, pid)
+    combos = [c.nombre for c in Combo.query.join(ComboItem).filter(ComboItem.producto_id == pid).distinct()]
+    if combos:
+        flash(f"No se puede eliminar {p.nombre}: está en el combo {', '.join(combos)}. "
+              "Quítalo del combo (o elimina el combo) primero.", "error")
+        return redirect(url_for("productos"))
+    VentaDetalle.query.filter_by(producto_id=pid).update({"producto_id": None}, synchronize_session=False)
+    MovimientoProducto.query.filter_by(producto_id=pid).delete(synchronize_session=False)
+    auditar("Producto eliminado", "Productos", f"{p.nombre} · {cop(p.precio)}")
+    nombre = p.nombre
+    db.session.delete(p)  # sus sabores, receta y foto se borran con él
+    db.session.commit()
+    flash(f"Producto {nombre} eliminado.", "ok")
+    return redirect(url_for("productos"))
 
 
 @app.post("/categorias")
